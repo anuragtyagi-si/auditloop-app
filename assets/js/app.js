@@ -82,7 +82,7 @@ function route() {
   return { name: 'notfound' };
 }
 const go = (hash) => {
-  navClick = true;
+  saveScroll();
   if (location.hash === hash) render();
   else location.hash = hash;
 };
@@ -1515,7 +1515,6 @@ function render({ focus = true } = {}) {
   if (S.restoreY != null && !S.first) {
     // Back / Forward to the home or a sector page: return to where the visitor was.
     const y = S.restoreY; S.restoreY = null;
-    SCROLL[location.hash] = y;
     window.scrollTo(0, y);
   } else if (focus && !S.first) {
     window.scrollTo(0, 0);
@@ -2119,12 +2118,24 @@ function scopeToggle(t) {
 }
 
 /* ---------- 03 / 04 / 06 · sector pages, contact routes, quote-only packages ---------- */
-const SCROLL = {};
-let navClick = false;
-let lastHash = location.hash;
+const SCROLL = new Map();
+let nextScrollEntry = 0;
+let scrollEntry;
+function readScrollEntry() {
+  const id = history.state?.auditloopScroll;
+  if (SCROLL.has(id)) return id;
+  const next = ++nextScrollEntry;
+  history.replaceState({ ...history.state, auditloopScroll: next }, '');
+  SCROLL.set(next, 0);
+  return next;
+}
+function saveScroll() {
+  if (history.state?.auditloopScroll === scrollEntry) SCROLL.set(scrollEntry, window.scrollY);
+}
 try { history.scrollRestoration = 'manual'; } catch { /* older browsers */ }
-window.addEventListener('scroll', () => { if (location.hash === lastHash) SCROLL[lastHash] = window.scrollY; }, { passive: true });
-document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a[href^="#"]')) { navClick = true; SCROLL[location.hash] = window.scrollY; } }, true);
+scrollEntry = readScrollEntry();
+window.addEventListener('scroll', saveScroll, { passive: true });
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a[href^="#"]')) saveScroll(); }, true);
 const waUrl = (msg) => CH.whatsappUrl(CH.CONFIG.whatsappNumber, msg);
 const audStatus = (msg) => { const st = $('#aud-status'); if (st) st.textContent = msg; else toast(msg); announce(msg); };
 const waLink = (msg, label, cls, placement) => { const u = waUrl(msg); return u ? `<a class="${cls}" data-wa="${placement}" href="${esc(u)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${label}</a>` : ''; };
@@ -2521,14 +2532,13 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('hashchange', () => {
   cancelOutputs();
-  const traversal = !navClick;
-  navClick = false;
-  lastHash = location.hash;
+  const traversal = SCROLL.has(history.state?.auditloopScroll);
+  scrollEntry = readScrollEntry();
   HK = null;
   { const rr = route(); Object.keys(HIST).forEach((k) => { if (rr.name !== 'audit' || rr.id !== k) delete HIST[k]; }); }
   {
     // Back / Forward to the home or a sector page returns to where the visitor was.
-    const r = route(); const y = SCROLL[location.hash];
+    const r = route(); const y = SCROLL.get(scrollEntry);
     if (traversal && (r.name === 'audience' || r.name === 'home') && y != null) S.restoreY = y;
   }
   if (M.ctl) { M.reason = 'left'; const c = M.ctl; mStop(); c.abort(); }

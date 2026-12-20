@@ -97,6 +97,7 @@ for (const width of WIDTHS) {
     check(`03 /${id}: FAQ opens by click`, await ev("document.querySelector('.faq__item').open"));
     await page.click('[data-action="copy-email"]'); await page.waitFor("document.querySelector('#aud-status').textContent.length > 0");
     check(`04 /${id}: Copy email address works and announces`, (await clip()) === 'work@anuragtyagi.tech' && /Copied/.test(await txt('#aud-status')));
+    const sectorY = await ev('scrollY');
     await page.click('.aud__cta [data-aud-sample]'); await page.waitFor(`location.hash === '#/audit/${demo}'`); await page.idle().catch(() => {});
     check(`03 /${id}: sample opens the labelled demo`, /Fictional demo/i.test(await txt('#app')));
     await ev('history.back()'); await page.waitFor(`document.querySelector('[data-audience="${id}"]')`);
@@ -104,6 +105,16 @@ for (const width of WIDTHS) {
     await ev('history.back()'); await page.waitFor("(location.hash === '#/' || location.hash === '') && !!document.querySelector('#demo-grid')"); await page.settle();
     const y1 = await ev('window.scrollY');
     check(`03 /${id}: Back to home restores the scroll position`, Math.abs(y1 - y0) <= 4, { y0, y1 });
+    await ev('history.forward()'); await page.waitFor(`document.querySelector('[data-audience="${id}"]')`); await page.settle();
+    const forwardY = await ev('scrollY');
+    check(`03 /${id}: Forward restores the sector position`, sectorY > 0 && Math.abs(forwardY - sectorY) <= 4, { sectorY, forwardY });
+    await ev("window.scrollTo(0, 120); location.hash = '#/'");
+    await page.waitFor("!!document.querySelector('#demo-grid')"); await page.settle();
+    const newHomeY = await ev('scrollY');
+    await ev('history.back()'); await page.waitFor(`document.querySelector('[data-audience="${id}"]')`);
+    await ev('history.back()'); await page.waitFor("!!document.querySelector('#demo-grid')"); await page.settle();
+    const oldHomeY = await ev('scrollY');
+    check(`03 /${id}: a new visit to home starts at top without overwriting its earlier entry`, newHomeY === 0 && Math.abs(oldHomeY - y0) <= 4, { newHomeY, oldHomeY, y0 });
   }
   for (const id of ['clinics', 'interiors']) {
     await page.goto(`${URL0}${id}/`).catch(() => {}); await page.waitFor(`location.hash === '#/${id}' && window.__auditloopReady === true`, 8000).catch(() => {});
