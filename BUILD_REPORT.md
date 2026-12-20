@@ -1,6 +1,137 @@
+# AuditLoop v3 — Build Report
+
+Built 2026-12-20 on top of v2.1. Deployed to `anuragtyagi-si/auditloop-app` (`main`) and served by GitHub Pages at https://anuragtyagi-si.github.io/auditloop-app/.
+
+The repository is kept lean: `tests/` and `screenshots/` are **not** in it. Test names, result files and screenshots cited below exist in the build workspace only. Part II is the v2.1 report, kept unchanged as the record of the design and of everything v3 inherits.
+
+# Part I — v3
+
+## 1. Competitor study: working models
+
+Scope and method: a brief desk study of how 20 website-audit products work (what goes in, what comes out, where the work runs, how they convert). It is written from the products' publicly documented behaviour as known to the author; the sites were not re-crawled or re-tested in this session, so pricing and limits are deliberately left out. Only working-model patterns were taken. No copy, design or assets were copied.
+
+| # | Product | Working model | What AuditLoop v3 adopted | What a static site cannot honestly do |
+|---|---|---|---|---|
+| 1 | Google PageSpeed Insights | URL in; Google's servers run Lighthouse and return lab scores, plus field data (CrUX) when the page has enough traffic | The measurement itself: v3 calls the PSI v5 API from the browser. URL-in/score-out, mobile/desktop switch, lab metrics | Run Lighthouse itself. v3 depends on Google answering; field data is not shown |
+| 2 | Lighthouse (DevTools/CLI) | Local headless-Chrome audit; four weighted category scores; audits with estimated savings; JSON/HTML export | Category scores as returned; failing audits become findings; savings and weights drive the default impact; JSON report import | Launch a browser or throttle a network from a web page |
+| 3 | GTmetrix | Hosted Lighthouse run from chosen test locations; grade, Web Vitals, waterfall, history, monitoring, PDF | Verdict first, then vitals, then a prioritised list; re-run and compare to the previous run; print to PDF | Waterfalls, test locations, video, scheduled monitoring |
+| 4 | Pingdom Tools | Hosted page-load test from a region; grade, load time, request breakdown; uptime monitoring as the paid product | One-field start; plain-language grade band | Any server-side probe, uptime checks, alerts |
+| 5 | WebPageTest | Real browsers/devices in many locations; multi-run, filmstrip, waterfall, deep diagnostics; test history | Stating the device and run conditions on every result; before/after only between real stored runs | Real devices, multiple runs, filmstrips, traces |
+| 6 | Semrush Site Audit | Cloud crawler over a whole site; site-health score; issues split into errors/warnings/notices; scheduled re-crawls | Three-level severity and a single health number that is explained | Crawl more than the one page measured; site-wide issue counts |
+| 7 | Ahrefs Site Audit | Cloud crawler; health score = share of URLs without errors; issue list with affected URLs; crawl comparison | A score whose formula is stated on its receipt; run-to-run comparison | Crawl, link graph, backlink data |
+| 8 | Screaming Frog SEO Spider | Desktop crawler run by the auditor; raw tabular data; the auditor interprets and exports | The auditor stays in charge: every generated finding is editable, and the tool states what it measured versus what the auditor judged | Crawl from a browser tab (cross-origin pages are not readable) |
+| 9 | SEOptimer | URL in; instant graded report across SEO, usability, performance, social; white-label PDF; embeddable lead form | Client-ready report and PDF as the deliverable; category grades; lead-gen CTA on the report | Fetch the page's HTML for on-page checks (blocked by CORS without a backend) |
+| 10 | WooRank | URL in; score plus a prioritised checklist marked pass/improve/error; lead-gen tooling for agencies | Pass / partly / fail checklist feeding a score (used for the assessed conversion checks) | Automated on-page, social and backlink checks |
+| 11 | Ubersuggest (Neil Patel) | URL in; SEO score, top issues ranked by "SEO impact" and "difficulty"; upsell to services | Impact and effort shown per fix; fixes ordered by expected value; service CTA | Keyword, traffic and backlink estimates |
+| 12 | HubSpot Website Grader | URL (and email) in; four category scores, short advice per category; funnel into HubSpot | Small number of named categories, one headline score, a clear next step. No email gate was copied | Collect leads server-side; v3 uses a prefilled mailto instead |
+| 13 | Dareboost (now part of Contentsquare) | Hosted test in a real browser; score, prioritised tips, comparison and monitoring | Prioritised tips with the evidence attached; comparison of two runs | Hosted browsers, monitoring, competitor benchmarks |
+| 14 | Varvy | URL in; simple pass/fail against Google's guidelines with a plain explanation of each | Plain-English explanation next to every check | Fetch and inspect the page server-side |
+| 15 | Sitebulb | Desktop/cloud crawler; "Hints" ranked by importance with explanations; audit-to-audit comparison; client-ready reports | Tiered fix list (Do first / Plan next / Tidy / Monitor); each fix explains why it matters | Crawl; site-wide visualisations |
+| 16 | WAVE (WebAIM) | Page loaded through WebAIM's server or a browser extension; accessibility errors and alerts overlaid on the page; says human judgement is needed | Saying plainly what an automated check cannot judge; assessed items carry a different label from measured ones | Inject into or overlay another site's page |
+| 17 | axe DevTools (Deque) | Extension/library that runs rules in the page; issues with impact levels (critical to minor); "needs review" bucket | Severity levels per finding; Lighthouse's accessibility score (which runs axe-core) is used as returned | Run axe on a third-party page from another origin |
+| 18 | Yellow Lab Tools | URL in; server-side run; global score and per-category grades with the offending rules | Per-category score with drill-down to the evidence (receipts drawer) | Server-side page instrumentation |
+| 19 | DebugBear | Scheduled lab tests plus real-user monitoring; trends; lab-versus-field shown side by side; free one-off test as acquisition | Labelling lab data as lab data, never as real-user data; a free instant test that leads to a service CTA | Real-user monitoring, scheduling, trends over many runs |
+| 20 | Request Metrics | Real-user monitoring via a script on the customer's site; Core Web Vitals from real visits; free speed check as acquisition | Core Web Vitals named and shown first among metrics | Field data: v3 has no script on the audited site and shows none |
+
+**Patterns adopted (the working model v3 implements):** (1) instant URL in, scores out, from a real measurement; (2) a few named category scores under one headline verdict; (3) prioritised issue list with severity, impact and effort; (4) Core Web Vitals / lab metrics shown with their conditions; (5) before/after between two real runs; (6) a shareable, printable client report; (7) a lead-generation CTA on every result.
+
+**Deliberately not adopted:** email gates before results, invented benchmark or "lift" numbers, grades with no stated formula, and any wording that implies a crawl of the whole site.
+
+**What a static page cannot do, stated once:** it cannot run a browser, crawl, read another origin's HTML, schedule anything, keep history outside this browser, or collect field data. v3 therefore measures one page per run through Google's API and labels everything else Assessed.
+
+## 2. What v3 does
+
+| Area | What was built | Honesty rule it enforces |
+|---|---|---|
+| Live measurement | The browser calls Google PageSpeed Insights v5 (`/pagespeedonline/v5/runPagespeed`) for the entered address. Mobile (default) or desktop. Categories requested: performance, accessibility, seo, best-practices | Scores are shown exactly as returned (0–1 × 100, rounded). A category Google does not return stays unscored |
+| Lab metrics | LCP, CLS, TBT, FCP, Speed Index, and INP when the response contains it | Labelled lab data, not data from real visitors. A metric that is absent is not shown |
+| Provenance | Every PSI figure is Measured (teal, solid), source "Google PageSpeed Insights (Lighthouse lab data)", with fetched-at time, device, requested and final address after redirects, Lighthouse version and a link to the PSI report, all on the receipt | Nothing is labelled Measured unless it came from a response or an imported report |
+| Findings | Failing Lighthouse audits (up to 10) become editable findings | Changing a measured finding's wording or evidence relabels it Assessed. Changing only impact, effort, severity or category does not |
+| Impact/effort defaults | Impact: from the audit's estimated time saving or layout-shift saving for performance, from the Lighthouse audit weight otherwise. Effort: from a fixed AuditLoop table per audit type | The receipt states the rule. Effort is called an AuditLoop default, because Lighthouse does not rate effort |
+| Guided checks | Exactly 16 checks across conversion, trust, UX, contact, checkout, mobile and content. Each is Pass / Partial / Fail / Not applicable with a note field. Failed and partial checks generate editable findings. The Guided score is the weighted share of answered checks; coverage is shown as answered/16 | Always Assessed (indigo, dashed). Unanswered checks do not count for or against |
+| Dual-track scoring | Two separate scores side by side: **Automated track** (PageSpeed/Lighthouse categories, with DNS counted in coverage) and **Guided track** (assessed checks and findings). Each has its own band, coverage (e.g. 4/5, 12/16), confidence (high / medium / low / none) with the reason stated, provenance tag and receipt | There is no combined number anywhere: not in the model (`scoreAudit` has no `overall`), UI, report, print, card, summary or email. The verdict sentence names both tracks in words |
+| DNS checks | SPF, DMARC and MX for the audited domain via `https://dns.google/resolve`, fetched from the browser. Raw records, queried name and time are on the receipt | Measured, source "Google Public DNS (dns.google)". A missing record is a finding only when the query succeeded. A failed query (HTTP error, timeout, network, non-zero DNS status) says "could not check" and creates no finding. DNS results count toward Automated coverage but do not alter the Automated score, which is the Lighthouse categories only |
+| Findings register | Table with order, finding, tier, category, impact, effort, provenance, source, owner and status (open / in progress / done / won't fix). Add, edit, delete, reorder; filters by status, tier and provenance; status changes persist | The tiered fix list is derived from the register. Private notes stay in the browser |
+| Share link | `#/s/<payload>`: the audit compressed (deflate-raw) and base64url-encoded in the URL hash, so it never reaches a server. Opens a clearly labelled read-only view with "Save an editable copy". Copy-link button and native share with fallback. Above 8,000 characters the app warns and offers JSON export instead | Stripped before encoding: API key, private notes, visitor / conversion-rate / order-value figures (and so revenue estimates) and the previous run. Tested by searching the decoded payload |
+| Print / card | A4 dossier and 1200×630 card show both tracks with coverage and confidence, DNS table and receipts, register with owner and status, receipts appendix | No key or private note in any artefact (tested in report HTML, PDF, card text, summary, mailto, share link, JSON export) |
+| Cache and compare | Last result per address and device is kept in `auditloop_psi_cache`; the cache age is shown; re-run is one click; a delta is shown against the previous stored run | Deltas only between two real stored runs of the same address and device |
+| Failure handling | Invalid address, network/CORS, HTTP error, HTTP 429, 60 s timeout with elapsed time and Cancel, page unreachable by Google, unreadable response, response without scores | Every failure says the measurement failed and why, records no score, and offers the guided assessed audit |
+| 429 screen | Explains that the shared keyless quota is used up, then four routes in order: try again later, add your own key, import a JSON report, continue with the guided assessed audit | No route produces a number that was not measured |
+| Own API key (optional) | Masked field with Show/Hide, Save and Clear; help text for getting a free key; warning not to share it. Stored only in this browser as `auditloop_psi_key`. The keyless request is always tried first; the key is used for one retry only after a keyless 429 | The key is sent only to Google as the `key` parameter. It is never in an audit, the cache, a report, print, verdict card, copied summary, email or this repository. The saved key is never rendered back into the page; only its last four characters are shown |
+| JSON import | Drop or choose a PageSpeed/Lighthouse JSON file; parsed in the browser, not uploaded | Measured, source = the file name; run time and address come from inside the file. Non-Lighthouse JSON, or a report without a run time or address, is rejected with the reason. Missing categories stay missing |
+| Inherited from v2.1 | Verdict-first layout, receipts drawer, tiered revenue-ranked fixes, report and A4 print with receipts appendix, 1200×630 verdict card (+2×), tier and main CTAs to work@anuragtyagi.tech, Cmd/Ctrl+K, six labelled fictional demos, mobile action bar | Unchanged; see Part II |
+
+## 3. CSP and privacy change
+
+- `connect-src` is now `'self' https://www.googleapis.com https://dns.google`. Every other directive is unchanged and self-only.
+- The audited **domain** goes to Google Public DNS only when the user presses the DNS check button; the UI says so beforehand.
+- The page **URL** leaves the browser only when the user presses Measure: the page address (and the user's own key, if one is saved and the keyless attempt was refused) goes to Google PageSpeed Insights. The UI says so before the request.
+- No key is in the code, no account, no tracking.
+- The CSP is a `<meta>` tag; GitHub Pages cannot send it as a header.
+
+## 4. Tests
+
+Final run after the last code change. Google is never contacted by these suites: PSI and DNS requests are intercepted and answered from fixtures.
+
+| Suite | Width | Passed | Console errors | CSP violations | External requests | Overflow |
+|---|---|---|---|---|---|---|
+| Unit (`unit.test.mjs`, `v3.unit.test.mjs`) | n/a | 57 / 57 | n/a | n/a | n/a | n/a |
+| v3 / P0 (`v3.mjs`) | 1920 | 166 / 166 | 0 | 0 | 37, all mocked (PSI 19, DNS 18) | none |
+| v3 / P0 | 390 | 163 / 163 | 0 | 0 | 33, all mocked (PSI 18, DNS 15) | none |
+| v3 / P0 | 320 | 163 / 163 | 0 | 0 | 33, all mocked (PSI 18, DNS 15) | none |
+| Flows (`e2e.mjs`) | 1920 / 390 / 320 | 154 / 162 / 162, all passed | 0 | 0 | 0 | none |
+| v2.1 checks (`v21.mjs`) | 1920 / 390 / 320 | 55 / 59 / 59, all passed | 0 | 0 | 0 | none |
+| Click-test | 1920 | 724 activated, 0 dead; flows 57 / 57; focus ring 522 / 522 | 0 | 0 | 0 besides mocked PSI/DNS | none |
+| Click-test | 390 | 760 activated, 0 dead; flows 59 / 59; focus ring 545 / 545 | 0 | 0 | 0 besides mocked PSI/DNS | none |
+| Click-test | 320 (key states) | 381 activated, 0 dead; flows 59 / 59; focus ring 274 / 274 | 0 | 0 | 0 besides mocked PSI/DNS | none |
+
+"Console errors 0" excludes the browser's own log lines for mocked failed requests (16 per v3 run), which the suite counts separately.
+
+What the v3 suite covers: PSI success, 429, keyed retry, rejected key, timeout, cancel, cache and compare; JSON import valid and invalid; DNS found, no record, NXDOMAIN, HTTP 500, network failure and timeout; exactly 16 checks with notes; two tracks with separate score, coverage and confidence and no blended number; register add / edit / delete / reorder / filter / status persistence; key scrubbing in report, print, card, summary, mailto, share link and JSON export; share-link round trip, broken link and oversized payload.
+
+One slip to record: an earlier click-test run, before DNS was added to its mock list, sent three real lookups to dns.google for the test's own made-up client domain. The final runs above are fully mocked.
+
+Fixtures: `psi-429-recorded.json` is the real body Google returned to the build machine. The success fixtures are **not** recorded PSI responses, because Google refused every keyless request. They are real Lighthouse 12.8.2 results produced with the Lighthouse CLI for `https://example.com/` and the W3C "Before and After" demo page, wrapped in the PSI v5 envelope. PSI runs a newer Lighthouse, so live audit ids may differ.
+
+## 5. Real PageSpeed Insights smoke test
+
+One real keyless request was made from the build machine to `runPagespeed?url=https://example.com`. Google answered **HTTP 429**, "Quota exceeded for quota metric 'Queries' and limit 'Queries per day'". No real PSI success was observed. The body is kept as the 429 fixture.
+
+## 6. Deployment and live verification
+
+@@LIVE@@
+
+## 7. P0 landed, and what is deferred
+
+All seven P0 items of the Gemini plan landed: (1) own-key vault, scrubbing, JSON import, 429 screen; (2) DNS checks; (3) dual-track scoring; (4) 16 guided checks; (5) findings register; (6) sanitised share link; (7) print update.
+
+Deferred (not built):
+- CrUX field data, multi-page or scheduled runs, and trend history beyond one previous run.
+- DKIM, BIMI, DNSSEC, CAA and SPF-syntax depth checks (only presence of SPF, DMARC, MX).
+- Owner as a pick-list, due dates, bulk edit and CSV export for the register.
+- Importing an exported AuditLoop JSON back in (export is one-way today; the share link is the restore path).
+- Short-link service for oversized share payloads (needs a backend).
+- Real-device, cross-browser and screen-reader testing.
+
+## 8. Caveats
+
+- **DNS.** Checks record presence and the raw record only; they do not judge whether an SPF or DMARC policy is well configured. A domain's `www.` prefix is dropped before lookup. Real DNS answers were not part of the automated suites.
+- **Share links** put the audit content in the URL; anyone with the link can read it. Browsers without CompressionStream fall back to uncompressed links.
+
+- **Quota.** Google's keyless quota is shared and was exhausted for every real attempt during this build. Until Google answers, the live keyless path ends on the 429 screen. A successful live PSI response has therefore **not** been observed by this build; the success path is verified only against the Lighthouse-derived fixtures.
+- **Own key untested against Google.** No real key was available, so the keyed retry, the rejected-key state and the keyed-429 state are verified only against mocked responses.
+- **Lab, not field.** All measured figures are one Lighthouse lab run on Google's servers. They vary between runs and are not real-visitor data. CrUX field data is not shown.
+- **CORS.** Google's API returned an `Access-Control-Allow-Origin` header for the Pages origin even on the 429, so the browser can read the reply. Other network failures are indistinguishable from CORS in a browser and are reported as "network or CORS".
+- **One page per run.** No crawl, no site-wide figures.
+- **Key storage.** localStorage is readable by anyone using the same browser profile. The UI says to clear the key on a shared computer.
+- **Test environment.** Headless Chrome on Linux only. No real phones, other browsers or screen readers. Sign-offs are self-review by one session.
+- **Competitor study** is a desk study from publicly documented behaviour; the products were not re-tested.
+
+# Part II — v2.1 report (unchanged)
+
 # AuditLoop v2.1 — Build Report
 
-Built 2026-12-20. This report was written before deployment, when the deliverable was `auditloop-v2.1.zip`. The app was later published, with the owner's approval, as a preview at https://anuragtyagi-si.github.io/auditloop-app/. Two things differ in this repository: the header badge now reads "v2.1", and `tests/` and `screenshots/` (which this report cites as evidence) are not included.
+Built 2026-12-20. Nothing was pushed, deployed, published, or opened as a PR. The project folder is not a git repository. Deliverable: `auditloop-v2.1.zip` plus this report.
 
 Every result below comes from the final run after the last code change. Raw output: `tests/unit-results.txt`, `tests/e2e-results.txt`, `tests/e2e-results.json`, `tests/v21-results.txt`, `tests/v21-results.json`, `tests/clicktest-results-{1920,390,320}.txt|json`, and the per-element logs `tests/clicktest-log-{1920,390,320}.txt`.
 
@@ -322,4 +453,5 @@ Any static server works (`python3 -m http.server`). It must be served over http,
 - Data lives in one browser's localStorage: no sync, export or import.
 - The CSP is delivered by `<meta>` tag. `frame-ancestors` and other header-only directives need the host to send a real header.
 - Fonts are the Latin subset only.
+- The header badge still reads "v2".
 - The original brief said "no web fonts"; the later spec's self-hosted Inter / IBM Plex Mono was followed instead (section 2).

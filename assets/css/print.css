@@ -1,4 +1,4 @@
-/* AuditLoop v2 — A4 print / PDF. Only the report sheet (or verdict card) is printed. */
+/* AuditLoop v3 — A4 print / PDF. Only the report sheet (or verdict card) is printed. */
 @page {
   size: A4;
   margin: 16mm 15mm 20mm;
@@ -43,3 +43,13 @@ h1, h2, h3, h4, .eyebrow, .tier__head, .sec__head, .rcpt__title { break-after: a
 .tier__cta, .actions { display: none !important; }
 .colophon { border: 1pt solid #000; }
 .fix.is-hit { outline: none; }
+
+.psi { border: 1pt solid #000; break-inside: avoid; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.psi__metrics li { background: none; }
+.psi a[data-ext]::after, .rcpt__link a::after { content: ""; }
+.measure { display: none !important; }
+.tracks { display: grid !important; grid-template-columns: 1fr 1fr !important; }
+.track, .dns__row, .regtable tr { break-inside: avoid; }
+.register__scroll { overflow: visible !important; border: 0; }
+.regtable { min-width: 0 !important; font-size: 8.5pt; }
+.shared { border: 1px dashed #111; }

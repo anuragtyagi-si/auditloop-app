@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self' https://www.googleapis.com https://dns.google; object-src 'none'; base-uri 'self'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#F7F6F2">
-<meta name="description" content="AuditLoop: a guided website-audit tool that turns your findings into a client-ready report. Every figure is entered by you and stored only in your browser.">
+<meta name="description" content="AuditLoop: a guided website-audit tool that measures a live page with Google PageSpeed Insights, checks its DNS records, adds your own guided checks, and turns them into a client-ready report with two separate scores, stored only in your browser.">
 <title>AuditLoop: client-ready website audits</title>
 <link rel="icon" href="assets/img/mark.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -25,7 +25,7 @@
         <path class="brand__tick" d="M10.6 16.4l4.2 4.2L27.4 6.6"/>
       </svg>
       <span class="brand__name">Audit<i>Loop</i></span>
-      <span class="brand__v" aria-hidden="true">v2.1</span>
+      <span class="brand__v" aria-hidden="true">v3</span>
     </a>
     <nav class="top__nav" aria-label="Primary">
       <button type="button" class="kbtn" data-action="palette" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">
@@ -59,8 +59,8 @@
       <a class="btn btn--accent" data-cta href="mailto:work@anuragtyagi.tech?subject=Website%20audit%20enquiry">work@anuragtyagi.tech</a>
     </div>
     <div class="foot__meta">
-      <p>Every figure in AuditLoop is entered by the auditor. <b>Assessed</b> means professional judgement. <b>Measured</b> means a figure the auditor supplied from a named source.</p>
-      <p>No tracking and no third-party requests. Your audits are stored only in this browser.</p>
+      <p><b>Measured</b> means a figure from a named source: Google PageSpeed Insights lab data, an imported Lighthouse report, Google Public DNS, or a figure the auditor supplied. <b>Assessed</b> means professional judgement. The Automated and Guided tracks are scored separately and never combined. Nothing is estimated in place of a measurement.</p>
+      <p>No tracking. Two kinds of outside request exist, each only when you press its button: Measure sends the page address to Google PageSpeed Insights, and Check DNS records sends the domain name to Google Public DNS. Your audits are stored only in this browser.</p>
       <button type="button" class="btn btn--ghost" data-action="clear-data">Clear saved data</button>
     </div>
   </div>

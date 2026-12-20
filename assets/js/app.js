@@ -47,6 +47,7 @@ function route() {
   const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (!p.length) return { name: 'home' };
   if (p[0] === 'new') return { name: 'new' };
+  if (p[0] === 's' && p[1]) return { name: 'shared', payload: p[1] };
   if (p[0] === 'audit' && p[1]) return { name: 'audit', id: decodeURIComponent(p[1]), tab: p[2] || 'overview' };
   return { name: 'notfound' };
 }
@@ -56,6 +57,7 @@ const go = (hash) => {
 };
 const currentAudit = () => {
   const r = route();
+  if (r.name === 'shared') return S.shared && S.shared.payload === r.payload ? S.shared.audit : null;
   return r.name === 'audit' ? find(r.id) : null;
 };
 
@@ -84,6 +86,26 @@ function dialHTML(score, { size = 'md', anim = true, label = '', basis = 'none' 
   return `<div class="dial dial--${size} prov-ring-${basis}${anim ? ' dial--anim' : ''}" role="img" aria-label="${esc(label)}" data-score="${score == null ? '' : score}"><svg viewBox="0 0 120 120" aria-hidden="true" focusable="false"><circle class="dial__prov" cx="60" cy="60" r="58.6"/><g class="dial__base">${base}</g><g class="dial__lit">${on}</g></svg><div class="dial__c" aria-hidden="true"><span class="dial__num"${score != null && anim ? ` data-count="${score}"` : ''}>${score == null ? 'N/A' : score}</span>${size !== 'sm' ? '<span class="dial__of">/ 100</span>' : ''}</div></div>`;
 }
 const scoreLabel = (title, score, basis) => (score == null ? `${title}: not assessed` : `${title}: ${score} out of 100, ${C.band(score).label}, ${C.basisLabel(basis)}`);
+
+// Two tracks, side by side, each with its own score, coverage and confidence. Never one combined number.
+function trackHTML(t, { size = 'md', anim = true, receipts = false, demo = false, why = true, mini = false } = {}) {
+  const basis = t.score == null ? 'none' : t.basis;
+  const dial = dialHTML(t.score, { size, anim, basis, label: scoreLabel(`${t.label} track`, t.score, basis) });
+  if (mini) return `<div class="track track--mini" data-track="${t.id}" data-score="${t.score ?? ''}">${dial}<span class="track__mini">${t.label}</span></div>`;
+  return `<div class="track prov-${basis}" data-track="${t.id}" data-score="${t.score ?? ''}">
+    ${dial}
+    <div class="track__meta">
+      <p class="track__name">${t.label} track</p>
+      <span class="bandword">${t.score == null ? 'No score' : t.band.label}</span>
+      <div class="over__meta">${provTags(basis)}${demo ? demoStamp() : ''}</div>
+      <p class="track__cov small">Coverage <b class="num" data-coverage>${t.coverage.ran}/${t.coverage.of}</b> ${t.coverage.unit} · Confidence <b data-confidence="${t.confidence.level}">${t.confidence.label}</b></p>
+      ${why ? `<p class="track__why small">${esc(t.confidence.reason)}</p>` : ''}
+      ${receipts ? rbtn('score', `track-${t.id}`, `${t.label} track`) : ''}
+    </div>
+  </div>`;
+}
+const tracksHTML = (a, o = {}) => `<div class="tracks${o.mini ? ' tracks--mini' : ''}" data-tracks role="group" aria-label="Two separate scores: Automated track and Guided track">${C.trackList(a).map((t) => trackHTML(t, { ...o, demo: a.demo && !o.mini })).join('')}</div>`;
+const NOBLEND = 'The two tracks are never combined into one number.';
 
 function activateDials() {
   const dials = $$('.dial--anim:not(.is-on)');
@@ -207,18 +229,20 @@ function receiptHTML(r, { titled = false } = {}) {
     ${r.detail ? `<div><h4>Finding</h4><p>${esc(r.detail)}</p></div>` : ''}
     <div class="rcpt__block"><h4>Evidence</h4><p>${esc(r.evidence || (r.kind === 'finding' ? 'No evidence note was added for this finding.' : 'See the breakdown below.'))}</p></div>
     <div class="rcpt__block"><h4>Source</h4><p>${esc(r.source || 'Not stated.')}</p></div>
+    ${r.raw && r.raw.length ? `<div class="rcpt__block"><h4>Raw record${r.raw.length === 1 ? '' : 's'} as returned</h4>${r.raw.map((x) => `<pre class="rcpt__raw">${esc(x)}</pre>`).join('')}</div>` : ''}
     ${r.rows.length ? `<dl>${r.rows.map((x) => `<div><dt>${esc(x.label)}</dt><dd>${esc(x.value)}</dd></div>`).join('')}</dl>` : ''}
     <div class="rcpt__block"><h4>Method</h4><p>${esc(r.method)}</p></div>
+    ${r.link ? `<p class="rcpt__link"><a href="${esc(r.link.href)}" target="_blank" rel="noopener noreferrer" data-ext>${esc(r.link.label)} ↗</a><span class="small mono"> ${esc(r.link.href)}</span></p>` : ''}
   </article>`;
 }
 function openReceipt(kind, id, opener) {
   const a = currentAudit();
   if (!a) return;
-  const r = kind === 'score' ? C.scoreReceipt(a, id) : C.findingReceipt(a, id);
+  const r = kind === 'score' ? C.scoreReceipt(a, id) : kind === 'dns' ? C.dnsReceipt(a, id) : C.findingReceipt(a, id);
   if (!r) return;
   drawerOpener = opener || document.activeElement;
   $('#drawer-title').textContent = r.title;
-  $('#drawer-body').innerHTML = `${receiptHTML(r)}<div class="btnrow">${kind === 'finding' ? `<button type="button" class="btn btn--ink" data-action="goto-fix" data-id="${esc(id)}">Show this fix in the list</button><a class="btn btn--ghost" href="#/audit/${esc(a.id)}/findings" data-action="drawer-close">Edit findings</a>` : ''}<a class="btn btn--ghost" href="${esc(C.mailtoFor(a))}">Ask about this</a></div>`;
+  $('#drawer-body').innerHTML = `${receiptHTML(r)}<div class="btnrow">${kind === 'finding' && !a.shared ? `<button type="button" class="btn btn--ink" data-action="goto-fix" data-id="${esc(id)}">Show this fix in the list</button><a class="btn btn--ghost" href="#/audit/${esc(a.id)}/findings" data-action="drawer-close">Edit findings</a>` : ''}<a class="btn btn--ghost" href="${esc(C.mailtoFor(a))}">Ask about this</a></div>`;
   if (!drawer.open) drawer.showModal();
   root.classList.add('is-locked');
   $('#drawer-body').scrollTop = 0;
@@ -270,10 +294,13 @@ function commands() {
   const list = [
     { label: 'Go to dashboard', hint: 'Navigate', run: () => go('#/') },
     { label: 'New client audit', hint: 'Create', run: () => go('#/new') },
+    { label: 'Measure a live page (PageSpeed Insights)', hint: 'Measure', run: () => { go('#/'); setTimeout(() => { const i = $('#m-url'); if (i) i.focus(); }, 60); } },
   ];
   if (a) {
     list.push(
       { label: `Overview: ${a.name}`, hint: 'This audit', run: () => go(base) },
+      { label: 'Guided checks', hint: 'This audit', run: () => go(`${base}/checks`) },
+      ...(a.demo ? [] : [{ label: a.psi ? 'Re-run measurement (PageSpeed Insights)' : 'Measure this page (PageSpeed Insights)', hint: 'This audit', run: () => { if (route().tab !== 'overview') go(base); setTimeout(() => { const b = $('#m-go'); if (b) b.focus(); }, 60); } }]),
       { label: 'Edit findings', hint: 'This audit', run: () => go(`${base}/findings`) },
       { label: 'Report preview', hint: 'This audit', run: () => go(`${base}/report`) },
       { label: 'Print report / save as PDF', hint: 'This audit', run: () => printReport(a) },
@@ -282,7 +309,8 @@ function commands() {
       { label: 'Download verdict card (PNG)', hint: 'This audit', run: () => downloadCard(a) },
       { label: 'Share verdict', hint: 'This audit', run: () => shareVerdict(a) },
       { label: 'Copy audit summary', hint: 'This audit', run: () => copySummary(a) },
-      { label: 'Open receipt: overall score', hint: 'This audit', run: () => { if (route().tab !== 'overview') go(base); setTimeout(() => openReceipt('score', 'overall', $('#main')), 60); } },
+      { label: 'Open receipt: Automated track', hint: 'This audit', run: () => { if (route().tab !== 'overview') go(base); setTimeout(() => openReceipt('score', 'track-auto', $('#main')), 60); } },
+      { label: 'Open receipt: Guided track', hint: 'This audit', run: () => { if (route().tab !== 'overview') go(base); setTimeout(() => openReceipt('score', 'track-guided', $('#main')), 60); } },
     );
   }
   demos().forEach((d) => list.push({ label: `Open demo: ${d.name}`, hint: 'Fictional demo', run: () => go(`#/audit/${d.id}`) }));
@@ -348,7 +376,7 @@ function auditCard(a) {
   const v = C.verdict(a);
   return `<a class="acard reveal${a.demo ? ' is-demo' : ''}" href="#/audit/${esc(a.id)}">
     <div class="acard__body"><h3>${esc(a.name)}</h3><p class="acard__host">${esc(C.hostOf(a.url))}</p><p class="small">${esc(v.sentence.replace(`${a.name} `, '').replace(/^./, (c) => c.toUpperCase()))}</p></div>
-    ${dialHTML(v.score, { size: 'sm', anim: false, basis: v.basis, label: scoreLabel('Overall score', v.score, v.basis) })}
+    ${tracksHTML(a, { size: 'sm', anim: false, mini: true })}
     <div class="acard__foot">${modeBadge(a)}${provTags(v.basis)}<span class="small">${v.findingCount} finding${v.findingCount === 1 ? '' : 's'}</span></div>
   </a>`;
 }
@@ -362,21 +390,23 @@ function viewHome() {
   ${volatile ? '<div class="notice notice--warn" role="status"><h2>Storage is unavailable</h2><p>This browser is blocking local storage, so audits will not be kept after you close the tab. Print or export before leaving.</p></div>' : ''}
   <section class="hero">
     <div>
-      <p class="eyebrow">Website audits, written by you</p>
+      <p class="eyebrow">Measured where a tool can, assessed where it cannot</p>
       <h1 tabindex="-1">The audit your client will <em>actually read.</em></h1>
-      <p class="hero__lede">Enter what you found. AuditLoop turns it into a verdict in plain English, scores with receipts, and a fix list ordered by the revenue at stake.</p>
+      <p class="hero__lede">Measure a live page with Google PageSpeed Insights, check its DNS records, answer 16 guided checks, and AuditLoop turns it into a verdict in plain English, two separate scores with receipts, and a fix list ordered by the revenue at stake.</p>
+      ${measureHTML(null)}
+      <p class="small hero__or">Or skip the measurement and score the site yourself:</p>
       <div class="btnrow">
-        <a class="btn btn--accent btn--lg" href="#/new">${resume ? 'Resume your audit' : 'Start a client audit'}</a>
+        <a class="btn btn--ink btn--lg" href="#/new">${resume ? 'Resume your audit' : 'Start a client audit'}</a>
         <a class="btn btn--ghost btn--lg" href="#/audit/${esc(d0.id)}">See a fictional demo</a>
       </div>
-      <ul class="hero__facts"><li>Your findings, nothing invented</li><li>Measured vs Assessed, always labelled</li><li>Prints to an A4 dossier</li></ul>
+      <ul class="hero__facts"><li>Real measurements or none, nothing invented</li><li>Measured vs Assessed, always labelled</li><li>Prints to an A4 dossier</li></ul>
     </div>
     <div class="specimen">
       <a class="specimen__card" href="#/audit/${esc(d0.id)}" aria-label="Open fictional demo: ${esc(d0.name)}">
         <div class="specimen__top">${brandHTML}${demoStamp()}</div>
         <p class="eyebrow">Verdict</p>
         <p class="vfirst__sentence">${esc(v0.sentence)}</p>
-        <div class="specimen__row">${dialHTML(v0.score, { size: 'md', basis: v0.basis, label: scoreLabel('Overall score', v0.score, v0.basis) })}<div class="over__meta"><span class="bandword">${v0.band.label}</span>${provTags(v0.basis)}</div></div>
+        <div class="specimen__row">${tracksHTML(d0, { size: 'sm', mini: true })}<div class="over__meta"><span class="bandword">${v0.band.label}</span>${provTags(v0.basis)}</div></div>
         ${v0.topFixes.slice(0, 2).map((r) => `<div class="specimen__fix"><b>${pad2(r.order)}</b><span>${esc(r.finding.title)}</span><span class="small">${C.tierById(r.tier).label}</span></div>`).join('')}
       </a>
     </div>
@@ -458,10 +488,11 @@ function fedItem(f, i, n) {
       <button type="button" class="btn btn--ghost btn--icon" data-action="f-down" aria-label="Move finding ${i + 1} down"${i === n - 1 ? ' disabled' : ''}>↓</button>
       <button type="button" class="btn btn--ghost btn--icon" data-action="f-del" aria-label="Delete finding ${i + 1}">✕</button>
     </div></div>
+    ${findingNote(f)}
     <div class="field"><label for="${fid('title')}">Title</label><input type="text" id="${fid('title')}" data-ff="title" value="${esc(f.title)}" maxlength="160" autocomplete="off" placeholder="What is wrong, in a few words"${inv('title')}>${errP('title')}</div>
     <div class="field"><label for="${fid('detail')}">What to do <span class="opt">(optional)</span></label><textarea id="${fid('detail')}" data-ff="detail" maxlength="1200" rows="2">${esc(f.detail)}</textarea></div>
     <div class="fed__grid">
-      ${sel('category', 'Category', C.CATEGORIES.map((c) => opt(c.id, c.label, f.category)).join(''))}
+      ${sel('category', 'Category', C.FINDING_CATEGORIES.map((c) => opt(c.id, c.label, f.category)).join(''))}
       ${sel('severity', 'Severity', C.SEVERITIES.map((s) => opt(s.id, s.label, f.severity)).join(''))}
       ${sel('impact', 'Impact', SCALE.impact.map((l, k) => opt(k + 1, l, f.impact)).join(''))}
       ${sel('effort', 'Effort', SCALE.effort.map((l, k) => opt(k + 1, l, f.effort)).join(''))}
@@ -470,7 +501,12 @@ function fedItem(f, i, n) {
       ${sel('basis', 'Provenance', opt('assessed', 'Assessed: my judgement', f.basis) + opt('measured', 'Measured: from a named source', f.basis))}
       <div class="field"><label for="${fid('source')}">Source <span class="opt">(needed if Measured)</span></label><input type="text" id="${fid('source')}" data-ff="source" value="${esc(f.source)}" maxlength="200" autocomplete="off" placeholder="Tool and date, e.g. my lab test, 12 May"${inv('source')}>${errP('source')}</div>
     </div>
+    <div class="fed__grid">
+      <div class="field"><label for="${fid('owner')}">Owner <span class="opt">(optional)</span></label><input type="text" id="${fid('owner')}" data-ff="owner" value="${esc(f.owner || '')}" maxlength="80" autocomplete="off" placeholder="Who will fix it"></div>
+      ${sel('status', 'Status', C.STATUSES.map((x) => opt(x.id, x.label, f.status || 'open')).join(''))}
+    </div>
     <div class="field"><label for="${fid('evidence')}">Evidence note <span class="opt">(optional, shown on the receipt)</span></label><textarea id="${fid('evidence')}" data-ff="evidence" maxlength="1200" rows="2" placeholder="What you saw, where and when">${esc(f.evidence)}</textarea></div>
+    <div class="field field--private"><label for="${fid('privateNote')}">Private note <span class="opt">(optional, stays in this browser: never in reports, share links, cards or emails)</span></label><textarea id="${fid('privateNote')}" data-ff="privateNote" data-private maxlength="600" rows="2">${esc(f.privateNote || '')}</textarea></div>
   </li>`;
 }
 const fedHTML = (list) => `<ol class="fed" id="fed">${list.map((f, i) => fedItem(f, i, list.length)).join('')}</ol>
@@ -484,7 +520,7 @@ function viewNew() {
   let body = '';
   if (step.id === 'site') {
     body = `<h2 tabindex="-1">Which site is this audit for?</h2>
-      <div class="notice notice--truth"><p><b>Client mode.</b> AuditLoop does not visit this address. It is only printed on the report. Every score comes from what you enter, and is labelled Measured or Assessed.</p></div>
+      <div class="notice notice--truth"><p><b>Guided assessed audit.</b> In this flow AuditLoop does not visit this address. It is only printed on the report. To measure the page with Google PageSpeed Insights, use Measure on the home screen or on the audit once it is created. Every score comes from what you enter, and is labelled Measured or Assessed.</p></div>
       <div class="fields">
         ${fld('name', 'Client or business name', { required: true, autocomplete: 'organization', wide: true })}
         ${fld('url', 'Website address', { required: true, hint: 'A bare domain is fine: example.com', inputmode: 'url', wide: true })}
@@ -504,7 +540,7 @@ function viewNew() {
   } else if (step.id === 'measured') {
     body = `<h2 tabindex="-1">Measured scores you already have</h2>
       <p class="muted">Optional. If you ran a tool yourself and have a 0 to 100 score, enter it with its source and it will be labelled ${tag('measured')}. Leave a row blank and that category is scored from your findings, labelled ${tag('assessed')}.</p>
-      <div>${C.CATEGORIES.map((c) => `<div class="mrow"><p class="mrow__t">${c.label}</p>${fld(`m_${c.id}`, `${c.label} score`, { inputmode: 'numeric', placeholder: '0 to 100' })}${fld(`ms_${c.id}`, `${c.label} source`, { placeholder: 'Tool and date' })}</div>`).join('')}</div>`;
+      <div>${C.CATEGORIES.map((c) => (d.locked || []).includes(c.id) ? `<div class="mrow" data-locked="${c.id}"><p class="mrow__t">${c.label}</p><p class="small">${tag('measured')} Set by the stored PageSpeed measurement. Re-run or remove it from the audit overview.</p></div>` : `<div class="mrow"><p class="mrow__t">${c.label}</p>${fld(`m_${c.id}`, `${c.label} score`, { inputmode: 'numeric', placeholder: '0 to 100' })}${fld(`ms_${c.id}`, `${c.label} source`, { placeholder: 'Tool and date' })}</div>`).join('')}</div>`;
   } else if (step.id === 'findings') {
     body = `<h2 tabindex="-1">Your findings</h2>
       <p class="muted">Add what you observed. You can edit, reorder and add more after the audit is created.</p>
@@ -517,7 +553,7 @@ function viewNew() {
     body = `<h2 tabindex="-1">Review</h2>
       ${chk.ok ? '' : '<div class="notice notice--error"><p>A previous step still needs attention. Choose Create and AuditLoop will take you to it. Nothing is lost.</p></div>'}
       <div class="card prov-${v.basis === 'mixed' ? 'mixed' : v.basis}"><p class="eyebrow">Verdict preview</p><p class="vfirst__sentence">${esc(v.sentence)}</p>
-        <div class="over__meta">${v.score == null ? '' : `<b class="num">${v.score} / 100</b><span class="bandword">${v.band.label}</span>`}${provTags(v.basis)}</div></div>
+        <p class="small" id="review-tracks">${esc(v.trackLine)} ${NOBLEND}</p><div class="over__meta">${provTags(v.basis)}</div></div>
       <dl class="review">
         <dt>Client</dt><dd>${esc(preview.name) || 'Not set'}</dd>
         <dt>Site</dt><dd>${esc(preview.url) || 'Not set'}</dd>
@@ -608,7 +644,7 @@ function wizCreate() {
 }
 
 /* ---------- views: audit workspace ---------- */
-const TABS = [['overview', 'Overview'], ['findings', 'Findings'], ['report', 'Report'], ['verdict', 'Verdict card']];
+const TABS = [['overview', 'Overview'], ['checks', 'Checks'], ['findings', 'Findings'], ['report', 'Report'], ['verdict', 'Verdict card']];
 function shell(a, tab, inner) {
   const base = `#/audit/${esc(a.id)}`;
   return `<div class="wrap">
@@ -617,7 +653,7 @@ function shell(a, tab, inner) {
       <div class="ahead__top">${modeBadge(a)}</div>
       <h1 tabindex="-1">${esc(a.name)}</h1>
       <p class="ahead__url">${esc(C.hostOf(a.url))}${a.industry ? ` · ${esc(a.industry)}` : ''}</p>
-      <p class="ahead__mode">${a.demo ? 'Fictional demo. This business does not exist and every figure here is invented to show how a report reads.' : 'Manual audit. Every figure here was entered by the auditor: Assessed means judgement, Measured means a figure from a named source.'}</p>
+      <p class="ahead__mode">${a.demo ? 'Fictional demo. This business does not exist and every figure here is invented to show how a report reads.' : (a.psi ? `Measured and assessed. Measured scores come from ${esc(a.psi.source)}, ${esc(a.psi.strategy)}, ${esc(utc(a.psi.measuredAt))}. Assessed scores are the auditor's judgement.` : 'Manual audit. Every figure here was entered by the auditor: Assessed means judgement, Measured means a figure from a named source.')}</p>
       <div class="btnrow no-print">
         <button type="button" class="btn btn--ghost" data-action="edit-details">Edit details</button>
         ${a.demo ? (a.edited ? '<button type="button" class="btn btn--ghost" data-action="restore-demo">Restore demo</button>' : '') : '<button type="button" class="btn btn--quiet" data-action="delete-audit">Delete audit</button>'}
@@ -633,17 +669,19 @@ function verdictFirst(a, { size = 'lg', anim = true, receipts = true } = {}) {
     <div class="vfirst__say">
       <p class="eyebrow">Verdict</p>
       <h2 class="vfirst__sentence" id="verdict-sentence">${esc(v.sentence)}</h2>
+      <p class="vfirst__tracks" id="verdict-tracks">${esc(v.trackLine)}</p>
       ${v.next ? `<p class="vfirst__next">${esc(v.next)}</p>` : ''}
     </div>
     <div class="vfirst__score">
-      ${dialHTML(v.score, { size, anim, basis: v.basis, label: scoreLabel('Overall score', v.score, v.basis) })}
-      <div><span class="bandword">${v.band.label}</span><div class="over__meta">${provTags(v.basis)}${a.demo ? demoStamp() : ''}</div>${receipts ? rbtn('score', 'overall', 'overall score') : ''}</div>
+      ${tracksHTML(a, { size: size === 'lg' ? 'md' : size, anim, receipts })}
+      <p class="small noblend">${NOBLEND}</p>
     </div>
   </section>`;
 }
 function scoreNote(c) {
   if (c.basis === 'measured') return `Source: ${esc(c.source)}`;
-  if (c.basis === 'assessed') return `From ${c.count} finding${c.count === 1 ? '' : 's'}`;
+  if (c.checklist) return `From ${c.checklist.answered} guided check${c.checklist.answered === 1 ? '' : 's'}`;
+  if (c.basis === 'assessed') return 'From assessed findings';
   return 'No findings, no measured score';
 }
 const scoresGrid = (a, anim = true) => `<div class="scores">${C.scoreAudit(a).categories.map((c) => `<div class="score prov-${c.basis} reveal">
@@ -681,8 +719,8 @@ function colophon(a, id) {
   return `<section class="colophon" data-colophon aria-labelledby="${id}">
     <h2 class="colophon__h" id="${id}">How to read the labels</h2>
     <dl class="colophon__list">
-      <div class="prov-measured"><dt>${tag('measured')}</dt><dd>Teal, solid line. A figure the auditor supplied from a named source.</dd></div>
-      <div class="prov-assessed"><dt>${tag('assessed')}</dt><dd>Indigo, dashed line. The auditor's professional judgement.</dd></div>
+      <div class="prov-measured"><dt>${tag('measured')}</dt><dd>Teal, solid line. A figure from a named source: PageSpeed Insights or Lighthouse, Google Public DNS, or one the auditor supplied. Feeds the Automated track only.</dd></div>
+      <div class="prov-assessed"><dt>${tag('assessed')}</dt><dd>Indigo, dashed line. The auditor's professional judgement. Feeds the Guided track only.</dd></div>
       ${a.demo ? `<div class="prov-demo"><dt>${demoStamp()}</dt><dd>Ochre, dotted line. Invented data: this business does not exist.</dd></div>` : ''}
       <div class="prov-est"><dt>${estTag}</dt><dd>A modelled currency figure used to order fixes. Not a forecast.</dd></div>
     </dl>
@@ -697,7 +735,7 @@ function actionBar(a, { extra = '' } = {}) {
     ${extra}
   </div>`;
 }
-const copySummaryBtn = '<button type="button" class="btn btn--quiet" data-action="copy-summary">Copy summary</button>';
+const copySummaryBtn = '<button type="button" class="btn btn--quiet" data-action="copy-summary">Copy summary</button><button type="button" class="btn btn--quiet" data-action="share-link">Copy share link</button><button type="button" class="btn btn--quiet" data-action="export-json">Export JSON</button>';
 function nextStep(a, { id = 'next', heading = 'Want these fixed, in this order?' } = {}) {
   return `<section class="next" data-next="${id}" aria-labelledby="${id}-h">
     <div class="next__lead">
@@ -731,6 +769,7 @@ function viewOverview(a) {
       <div class="sec__head"><h2 id="h-scores">Scores</h2><p class="eyebrow">Each with a receipt</p></div>
       ${scoresGrid(a)}
     </section>
+    ${measureSection(a)}
     <section class="sec" aria-labelledby="h-fixes">
       <div class="sec__head"><h2 id="h-fixes">Fix list</h2><p class="eyebrow">Tiered · revenue-ranked inside each tier</p></div>
       ${a.findings.length ? baselineNote(a) + tiersHTML(a) : noFindings(a)}
@@ -740,15 +779,52 @@ function viewOverview(a) {
 function liveBarHTML(a) {
   const v = C.verdict(a);
   const top = v.topFixes[0];
-  return `<div><p class="eyebrow">Live score</p><p class="livebar__score" id="live-score" data-score="${v.score ?? ''}">${v.score == null ? 'N/A' : v.score} <small>/ 100</small></p></div>
+  return `${v.tracks.map((t) => `<div><p class="eyebrow">${t.label} track</p><p class="livebar__score" id="live-${t.id}" data-score="${t.score ?? ''}">${t.score == null ? 'N/A' : t.score} <small>/ 100</small></p></div>`).join('')}
     <div class="over__meta"><span class="bandword">${v.band.label}</span>${provTags(v.basis)}</div>
     <div class="livebar__top"><p class="eyebrow">First fix</p><b id="live-top">${top ? esc(top.finding.title) : 'None yet'}</b></div>`;
+}
+// Findings register: one row per finding, with owner and status. Filters narrow the rows; they never delete anything.
+const REG = { status: 'all', tier: 'all', prov: 'all' };
+function registerRows(a) {
+  return C.orderedFixes(a).filter((r) => (REG.status === 'all' || (r.finding.status || 'open') === REG.status) && (REG.tier === 'all' || r.tier === REG.tier) && (REG.prov === 'all' || r.basis === REG.prov));
+}
+function registerHTML(a, { controls = true } = {}) {
+  const all = C.orderedFixes(a);
+  const rows = controls ? registerRows(a) : all;
+  const counts = C.STATUSES.map((x) => `${all.filter((r) => (r.finding.status || 'open') === x.id).length} ${x.label.toLowerCase()}`).join(' · ');
+  const fsel = (k, label, options) => `<div class="field"><label for="reg-${k}">${label}</label><select id="reg-${k}" data-reg="${k}">${opt('all', 'All', REG[k])}${options}</select></div>`;
+  return `<section class="register" aria-labelledby="h-register">
+    <div class="register__head"><h3 id="h-register">Findings register</h3><p class="small" id="reg-count" role="status">${controls ? `Showing ${rows.length} of ${all.length}. ` : ''}${counts}</p></div>
+    ${controls ? `<div class="register__filters no-print" role="group" aria-label="Filter the register">
+      ${fsel('status', 'Status', C.STATUSES.map((x) => opt(x.id, x.label, REG.status)).join(''))}
+      ${fsel('tier', 'Tier', C.TIERS.map((x) => opt(x.id, x.label, REG.tier)).join(''))}
+      ${fsel('prov', 'Provenance', opt('measured', 'Measured', REG.prov) + opt('assessed', 'Assessed', REG.prov))}
+    </div>` : ''}
+    ${rows.length ? `<div class="register__scroll" tabindex="0" role="region" aria-labelledby="h-register"><table class="rtable regtable">
+      <thead><tr><th scope="col">#</th><th scope="col">Finding</th><th scope="col">Tier</th><th scope="col">Category</th><th scope="col">Impact</th><th scope="col">Effort</th><th scope="col">Provenance</th><th scope="col">Source</th><th scope="col">Owner</th><th scope="col">Status</th></tr></thead>
+      <tbody>${rows.map((r) => { const f = r.finding; return `<tr data-reg-row="${esc(f.id)}" data-status="${f.status || 'open'}">
+        <td class="num">${pad2(r.order)}</td>
+        <th scope="row">${controls ? `<a href="#/audit/${esc(a.id)}/findings" data-action="reg-edit" data-id="${esc(f.id)}">${esc(f.title || 'Untitled finding')}</a>` : esc(f.title || 'Untitled finding')}</th>
+        <td>${C.tierById(r.tier).label}</td><td>${C.categoryById(f.category).label}</td><td class="num">${f.impact}/5</td><td class="num">${f.effort}/5</td>
+        <td>${tag(r.basis)}</td><td class="small">${esc(r.basis === 'measured' ? f.source : (f.check ? 'Guided check' : 'Auditor judgement'))}</td>
+        <td>${esc(f.owner) || '<span class="muted">Unassigned</span>'}</td>
+        <td>${controls ? `<label class="sr-only" for="reg-st-${esc(f.id)}">Status of ${esc(f.title || 'finding')}</label><select id="reg-st-${esc(f.id)}" data-reg-status="${esc(f.id)}">${C.STATUSES.map((x) => opt(x.id, x.label, f.status || 'open')).join('')}</select>` : C.statusById(f.status).label}</td>
+      </tr>`; }).join('')}</tbody></table></div>` : `<p class="tier__empty">${all.length ? 'No finding matches these filters.' : 'No findings yet.'}</p>`}
+  </section>`;
+}
+function refreshRegister(a, focusSel) {
+  const el = $('#register');
+  if (!el || !a) return;
+  el.innerHTML = registerHTML(a);
+  if (focusSel) { const f = $(focusSel); if (f) f.focus(); }
 }
 function viewFindings(a) {
   return shell(a, 'findings', `
     <section class="sec" aria-labelledby="h-edit">
       <div class="sec__head"><h2 id="h-edit">Findings</h2><p class="eyebrow">Edits save and re-score as you type</p></div>
       <div class="livebar on-dark" id="livebar">${liveBarHTML(a)}</div>
+      <div id="register">${registerHTML(a)}</div>
+      <h3 class="fed__h" id="h-fed">Edit findings</h3>
       ${fedHTML(a.findings)}
     </section>`);
 }
@@ -762,7 +838,12 @@ function viewReport(a) {
       ${actionBar(a, { extra: copySummaryBtn })}
       <p class="small" id="act-status" role="status"></p>
     </div>
-    <article class="sheet" id="sheet">
+    ${sheetHTML(a)}`);
+}
+function sheetHTML(a) {
+  const v = C.verdict(a);
+  const s = C.scoreAudit(a);
+  return `<article class="sheet" id="sheet">
       <header class="sheet__head">
         <div class="sheet__brand">${brandHTML}${modeBadge(a)}</div>
         <p class="eyebrow">Website audit</p>
@@ -772,9 +853,9 @@ function viewReport(a) {
           <div><dt>Date</dt><dd>${esc(a.date)}</dd></div>
           ${a.auditor ? `<div><dt>Audited by</dt><dd>${esc(a.auditor)}</dd></div>` : ''}
           ${a.industry ? `<div><dt>Industry</dt><dd>${esc(a.industry)}</dd></div>` : ''}
-          <div><dt>Type</dt><dd>${a.demo ? 'Fictional demo' : 'Manual client audit'}</dd></div>
+          <div><dt>Type</dt><dd>${a.demo ? 'Fictional demo' : a.psi ? 'Measured and assessed client audit' : 'Manual client audit'}</dd></div>
         </dl>
-        <div class="notice ${a.demo ? 'notice--warn' : 'notice--truth'}"><p>${a.demo ? '<b>Fictional demo.</b> This business does not exist. Every score, finding and figure in this document is invented to show how a report reads.' : '<b>How this audit was made.</b> A person reviewed the site and entered every figure by hand. Assessed figures are professional judgement. Measured figures were supplied by the auditor from the source named on their receipt.'}</p></div>
+        <div class="notice ${a.demo ? 'notice--warn' : 'notice--truth'}"><p>${a.demo ? '<b>Fictional demo.</b> This business does not exist. Every score, finding and figure in this document is invented to show how a report reads.' : a.psi ? `<b>How this audit was made.</b> Scores labelled Measured were returned by ${esc(a.psi.source)} for one simulated ${esc(a.psi.strategy)} page load on ${esc(utc(a.psi.measuredAt))}. They are lab data, not field data from real visitors. Everything labelled Assessed is the auditor's professional judgement, entered by hand.` : '<b>How this audit was made.</b> A person reviewed the site and entered every figure by hand. Assessed figures are professional judgement. Measured figures were supplied by the auditor from the source named on their receipt.'}</p></div>
       </header>
 
       <section aria-labelledby="r-verdict">
@@ -785,20 +866,27 @@ function viewReport(a) {
 
       <section aria-labelledby="r-scores">
         <h2 id="r-scores">Scores</h2>
-        <div class="sheet__overall">
-          ${dialHTML(v.score, { size: 'lg', anim: false, basis: v.basis, label: scoreLabel('Overall score', v.score, v.basis) })}
-          <div><p class="eyebrow">Overall</p><span class="bandword">${v.band.label}</span><div class="over__meta">${provTags(v.basis)}${a.demo ? demoStamp() : ''}</div><p class="small">Weighted average of the scored categories below. Receipt A1 in the appendix.</p></div>
-        </div>
+        <p class="small" id="report-tracks">${esc(v.trackLine)} ${NOBLEND} Receipts A1 and A2 in the appendix.</p>
+        <div class="sheet__overall">${tracksHTML(a, { size: 'md', anim: false })}</div>
         <table class="rtable">
           <thead><tr><th scope="col">Category</th><th scope="col">Score</th><th scope="col">Reading</th><th scope="col">Provenance</th><th scope="col">Basis</th></tr></thead>
           <tbody>${s.categories.map((c) => `<tr><th scope="row">${c.label}</th><td class="sc" data-score="${c.score ?? ''}">${c.score == null ? 'N/A' : c.score}</td><td>${C.band(c.score).label}</td><td>${provTags(c.basis)}</td><td>${scoreNote(c)}</td></tr>`).join('')}</tbody>
         </table>
       </section>
 
+      ${a.psi ? `<section aria-labelledby="r-measure"><h2 id="r-measure">Measurement</h2>${psiBlock(a, { controls: false })}</section>` : ''}
+
+      ${a.dns ? `<section aria-labelledby="r-dns" id="r-dns-sec"><h2 id="r-dns">DNS checks</h2>
+        <p class="small">${tag('measured')} ${esc(a.dns.source)} · ${esc(a.dns.domain)} · checked ${esc(utc(a.dns.checkedAt))}. A record that could not be checked is not counted as missing.</p>
+        <table class="rtable"><thead><tr><th scope="col">Check</th><th scope="col">Name queried</th><th scope="col">Result</th><th scope="col">Raw record</th></tr></thead>
+        <tbody>${a.dns.checks.map((c) => `<tr data-dns="${c.id}" data-status="${c.status}"><th scope="row">${esc(c.label)}</th><td class="mono small">${esc(c.name)} ${c.type}</td><td>${esc(C.dnsStatusText(c))}</td><td class="mono small">${c.records.length ? c.records.map(esc).join('<br>') : esc(c.reason)}</td></tr>`).join('')}</tbody></table></section>` : ''}
+
       <section aria-labelledby="r-fixes">
         <h2 id="r-fixes">Fix list</h2>
         ${a.findings.length ? baselineNote(a).replace(/ <a [^>]*>Add figures<\/a>/, '') + tiersHTML(a, { receipts: false }) : '<p class="small">No findings were recorded.</p>'}
       </section>
+
+      ${a.findings.length ? `<section aria-labelledby="h-register-r" id="r-register">${registerHTML(a, { controls: false }).replace(/h-register/g, 'h-register-r')}</section>` : ''}
 
       ${colophon(a, 'r-legend')}
 
@@ -806,11 +894,135 @@ function viewReport(a) {
 
       <section class="appendix" aria-labelledby="r-receipts">
         <h2 id="r-receipts">Appendix: receipts</h2>
-        <p class="small">The evidence, source and method behind every score and finding in this report.</p>
+        <p class="small">The evidence, source and method behind both track scores, every category score, every DNS check and every finding in this report.</p>
         <div class="rcpt-list">${C.allReceipts(a).map((r, i) => receiptHTML({ ...r, title: `A${i + 1}. ${r.title}` }, { titled: true })).join('')}</div>
       </section>
-    </article>`);
+    </article>`;
 }
+/* ---------- shared, read-only view (opened from a share link) ---------- */
+async function openShared(payload) {
+  const d = await C.decodeShare(payload);
+  S.shared = { payload, audit: d.audit, error: d.error };
+  const r = route();
+  if (r.name === 'shared' && r.payload === payload) render();
+}
+function viewShared(r) {
+  if (!S.shared || S.shared.payload !== r.payload) {
+    openShared(r.payload);
+    return '<div class="wrap"><section class="sec"><h1 tabindex="-1">Opening shared audit</h1><p role="status" class="muted">Reading the link. Nothing is being downloaded: the audit is inside the link itself.</p></section></div>';
+  }
+  if (S.shared.error) return `<div class="wrap"><section class="sec"><div class="notice notice--error" role="alert" id="shared-error"><h1 tabindex="-1">This share link could not be opened</h1><p>${esc(S.shared.error)}</p><p>Ask the sender for a fresh link or for the JSON export.</p><div class="btnrow"><a class="btn btn--ink" href="#/">AuditLoop home</a></div></div></section></div>`;
+  const a = S.shared.audit;
+  return `<div class="wrap">
+    <div class="notice notice--truth shared" id="shared-banner">
+      <p class="eyebrow">Shared copy · read-only</p>
+      <h1 tabindex="-1">${esc(a.name || 'Untitled audit')}</h1>
+      <p><b>This is a read-only copy opened from a share link.</b> It is not saved in this browser and nothing here can be edited. Before the link was made, AuditLoop removed the sender's API key, private notes, and traffic and revenue figures, so no revenue estimates appear.</p>
+      <p class="small">Anyone who has the link can read this audit. AuditLoop cannot verify who made the link or whether its contents were changed after it was created.</p>
+      <div class="btnrow no-print">
+        <button type="button" class="btn btn--ink" data-action="shared-save">Save an editable copy in this browser</button>
+        <button type="button" class="btn btn--ghost" data-action="print" data-act="print">Print / PDF</button>
+        <a class="btn btn--quiet" href="#/">AuditLoop home</a>
+      </div>
+      <p class="small" id="act-status" role="status"></p>
+    </div>
+    ${sheetHTML(a)}
+  </div>`;
+}
+function saveShared() {
+  if (!S.shared || !S.shared.audit) return;
+  const { shared, ...rest } = S.shared.audit;
+  const copy = C.sanitizeAudit({ ...rest, id: C.newId('a'), demo: false, name: `${rest.name || 'Untitled'} (from a share link)`, createdAt: Date.now(), updatedAt: Date.now() });
+  S.audits = [copy, ...S.audits];
+  persist();
+  go(`#/audit/${copy.id}`);
+  toast('Saved an editable copy in this browser');
+}
+const shareLinkFor = (a) => C.shareLink(a, location.href, store.loadKey());
+async function copyShareLink(a) {
+  let msg;
+  try {
+    const l = await shareLinkFor(a);
+    if (l.tooLong) msg = `This audit makes a link of ${l.length} characters, which is more than the ${C.SHARE_MAX_URL} that browsers and chat apps reliably carry. No link was copied. Use Export JSON instead: the file holds the same sanitised audit.`;
+    else msg = (await copyText(l.url)) ? `Share link copied (${l.length} characters). It opens a read-only copy. Your API key, private notes and traffic and revenue figures are not in it.` : 'Copy was blocked by the browser. No link was copied.';
+  } catch { msg = 'A share link could not be made in this browser. Use Export JSON instead.'; }
+  toast(msg); status(msg);
+}
+function exportAudit(a) {
+  const blob = new Blob([C.exportJson(a, store.loadKey())], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `auditloop-${(a.name || 'audit').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'audit'}.json`;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  const msg = `Saved ${link.download}. Your API key, private notes and traffic and revenue figures are not in the file.`;
+  toast(msg); status(msg);
+}
+
+/* ---------- DNS checks (Google Public DNS over HTTPS) ---------- */
+const D = { busy: false };
+function dnsBlock(a) {
+  const d = a.dns;
+  const domain = C.dnsDomain(a.url);
+  const row = (c) => `<li class="dns__row prov-${c.status === 'failed' ? 'none' : 'measured'}" data-dns="${c.id}" data-status="${c.status}">
+      <div><b>${esc(c.label)}</b> <span class="dns__res">${esc(C.dnsStatusText(c))}</span>${c.status === 'failed' ? `<p class="small">Could not check: ${esc(c.reason)} Nothing is assumed about this record.</p>` : ''}${c.records.length ? c.records.map((x) => `<pre class="rcpt__raw">${esc(x)}</pre>`).join('') : ''}</div>
+      ${rbtn('dns', c.id, c.label)}</li>`;
+  return `<div class="dns" id="dns" role="group" aria-labelledby="h-dns">
+    <h3 id="h-dns">DNS checks: SPF, DMARC and MX</h3>
+    ${d ? `<p class="small">${tag('measured')} Source: ${esc(d.source)} · ${esc(d.domain)} · checked ${esc(utc(d.checkedAt))} (${esc(C.ageText(d.checkedAt))})</p><ul class="dns__list">${d.checks.map(row).join('')}</ul>`
+      : '<p class="small">Not checked yet. These three records show whether the domain is set up to send and receive email that other servers can trust.</p>'}
+    ${domain ? `<p class="small" id="d-privacy"><b>Privacy:</b> pressing the button sends the domain name <b>${esc(domain)}</b> to Google Public DNS (dns.google) in three queries. Nothing else is sent. A record that cannot be checked is reported as "could not check", never as missing.</p>
+    <div class="btnrow no-print"><button type="button" class="btn btn--ink" id="d-go" data-action="d-go"${D.busy ? ' disabled' : ''}>${d ? 'Re-check DNS records' : 'Check DNS records'}</button>${d ? '<button type="button" class="btn btn--quiet" data-action="d-remove">Remove DNS results</button>' : ''}</div>`
+      : '<p class="small">This audit\'s address has no domain name that DNS can be asked about, so these checks are not available.</p>'}
+    <p class="small" id="d-status" role="status">${D.busy ? 'Asking Google Public DNS…' : ''}</p>
+  </div>`;
+}
+async function runDns(a) {
+  const domain = C.dnsDomain(a.url);
+  if (!domain || D.busy) return;
+  D.busy = true;
+  const go0 = $('#d-go'); if (go0) go0.disabled = true;
+  const st = $('#d-status'); if (st) st.textContent = 'Asking Google Public DNS…';
+  const checks = await Promise.all(C.DNS_CHECKS.map(async (k) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), C.DNS_TIMEOUT_MS);
+    try {
+      const res = await fetch(C.dnsRequestUrl(domain, k), { signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+      if (!res.ok) return C.dnsFail(k, domain, `Google Public DNS answered with HTTP ${res.status}.`);
+      let json;
+      try { json = await res.json(); } catch { return C.dnsFail(k, domain, 'The reply from Google Public DNS was not readable JSON.'); }
+      return C.parseDns(json, k, domain);
+    } catch {
+      return C.dnsFail(k, domain, ctl.signal.aborted ? `No answer within ${C.DNS_TIMEOUT_MS / 1000} seconds.` : 'The request did not reach Google Public DNS (network failure or blocked request).');
+    } finally { clearTimeout(timer); }
+  }));
+  D.busy = false;
+  const cur = find(a.id);
+  if (!cur) return;
+  const next = C.applyDns(cur, { domain, checkedAt: new Date().toISOString(), checks });
+  next.edited = true;
+  S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
+  persist();
+  const failed = checks.filter((c) => c.status === 'failed').length;
+  const msg = failed === checks.length ? 'DNS could not be checked. No result was recorded as missing.' : `DNS checked: ${checks.map((c) => `${c.label} ${C.dnsStatusText(c)}`).join('; ')}.`;
+  const r = route();
+  if (r.name === 'audit' && r.id === a.id && r.tab === 'overview') { render({ focus: false }); const b = $('#d-go'); if (b) b.focus(); const s2 = $('#d-status'); if (s2) s2.textContent = msg; }
+  announce(msg);
+}
+function removeDnsResults(a) {
+  const next = C.removeDns(a);
+  next.edited = true;
+  S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
+  persist();
+  render({ focus: false });
+  const b = $('#d-go'); if (b) b.focus();
+  toast('DNS results and their unedited findings removed');
+}
+
 function viewVerdict(a) {
   const v = C.verdict(a);
   const base = `#/audit/${esc(a.id)}`;
@@ -820,7 +1032,7 @@ function viewVerdict(a) {
         <div class="vcard__top">${brandHTML}${modeBadge(a)}</div>
         <div class="vcard__main">
           <div><p class="eyebrow">Verdict</p><h2 id="vcard-sentence">${esc(v.sentence)}</h2><p class="small">${esc(a.name)} · ${esc(C.hostOf(a.url))}</p></div>
-          <div class="vfirst__score">${dialHTML(v.score, { size: 'md', basis: v.basis, label: scoreLabel('Overall score', v.score, v.basis) })}<div><span class="bandword">${v.band.label}</span><div class="over__meta">${provTags(v.basis)}</div></div></div>
+          <div class="vfirst__score">${tracksHTML(a, { size: 'sm', why: false })}</div>
         </div>
         ${v.topFixes.length ? `<ol class="vcard__fixes" aria-label="Top fixes">${v.topFixes.map((r) => `<li><span class="r">${pad2(r.order)}</span><b>${esc(r.finding.title)}</b><span class="m">${C.tierById(r.tier).label} · impact ${r.finding.impact}/5 · effort ${r.finding.effort}/5 · ${C.basisLabel(r.basis)}${r.revenue != null ? ` · est. ${C.money(r.revenue, a.currency)}/mo` : ''}</span></li>`).join('')}</ol>` : '<p class="small">No findings yet.</p>'}
         <div class="vcard__cta"><span>Want the fixes done?</span><a href="${esc(C.mailtoFor(a))}" data-cta>${C.CTA_EMAIL}</a></div>
@@ -841,6 +1053,384 @@ function viewVerdict(a) {
 }
 const viewMissing = (what) => `<div class="wrap"><section class="sec"><div class="notice notice--error" role="alert"><h1 tabindex="-1">${what} not found</h1><p>It may have been deleted, or the link is wrong. Your other audits are safe.</p><div class="btnrow"><a class="btn btn--ink" href="#/">Back to audits</a></div></div></section></div>`;
 
+/* ====================================================================== */
+/* v3: live measurement (Google PageSpeed Insights) and conversion checks  */
+/* ====================================================================== */
+const M = { status: 'idle', url: '', strategy: 'mobile', error: null, started: 0, cached: null, ctl: null, timer: 0, reason: '', auditId: null, keyOpen: false, keyMsg: '', keyErr: '', keyed: false };
+const PRIVACY = 'Privacy: the URL you enter is sent to Google PageSpeed Insights, which loads the page and returns the result to this browser. Nothing else leaves your browser: no account, no tracking. No API key is sent unless you save your own below; if you do, it goes to Google with that request and nowhere else.';
+const utc = (iso) => `${String(iso).slice(0, 16).replace('T', ' ')} UTC`;
+const mScope = () => { const a = currentAudit(); return a && !a.demo ? a : null; };
+
+function measureHTML(a) {
+  const mine_ = M.auditId === (a ? a.id : null);
+  const st = mine_ ? M.status : 'idle';
+  const strategy = mine_ ? M.strategy : (a && a.psi ? a.psi.strategy : 'mobile');
+  const url = a ? a.url : M.url;
+  let body;
+  if (st === 'loading') {
+    body = `<div class="measure__run" role="status" aria-live="polite">
+        <p class="measure__now"><span class="spin" aria-hidden="true"></span><b>Measuring ${esc(C.hostOf(M.url))}</b> with Google PageSpeed Insights (${esc(M.strategy)}).</p>
+        <p class="small" id="m-keyed">${M.keyed ? 'Google refused the request without a key (shared quota used up), so it is being sent again with your own API key.' : 'Sent without an API key first.'}</p>
+        <p class="small">Elapsed <span id="m-elapsed" class="mono">0</span> s. A run usually takes 10 to 40 seconds and is stopped at ${C.PSI_TIMEOUT_MS / 1000} s. No score is shown until Google answers.</p>
+        <div class="mbar" aria-hidden="true"><i></i></div>
+        <div class="btnrow"><button type="button" class="btn btn--ghost" data-action="m-cancel">Cancel measurement</button></div>
+      </div>`;
+  } else {
+    const E = st === 'error' ? M.error : null;
+    const hasKey = Boolean(store.loadKey());
+    const quota = E && (E.code === 'quota' || E.code === 'quota-key');
+    const err = !E ? '' : quota ? `<div class="notice notice--quota" id="m-error" role="alert" tabindex="-1" data-code="${esc(E.code)}">
+        <h3>Not measured: ${esc(E.title)}</h3>
+        <p>${esc(E.message)}</p>
+        <p><b>No scores were recorded, and nothing was estimated in their place.</b> You have four ways forward, none of which invents a number:</p>
+        <ol class="routes">
+          <li data-route="retry"><div><b>Try again later.</b> <span class="small">The quota refills on Google's side. AuditLoop cannot see when.</span></div><button type="button" class="btn btn--ghost" data-action="m-retry">Try again now</button></li>
+          <li data-route="key"><div><b>${E.code === 'quota-key' ? 'Use a different API key.' : (hasKey ? 'Use your saved API key.' : 'Add your own free Google API key.')}</b> <span class="small">${E.code === 'quota-key' ? 'The key saved in this browser was used and refused.' : (hasKey ? 'A key is saved in this browser. Press Try again now: the request goes without a key first, then with your key if Google refuses again.' : 'Your own key has its own quota. It stays in this browser and is sent only to Google.')}</span></div><button type="button" class="btn btn--ghost" data-action="m-key-open">${hasKey ? 'Change key' : 'Add a key'}</button></li>
+          <li data-route="import"><div><b>Import a PageSpeed or Lighthouse JSON report.</b> <span class="small">Run Lighthouse in Chrome DevTools, save the report as JSON, and import it. It is read here, not uploaded.</span></div><button type="button" class="btn btn--ghost" data-action="m-import-open">Choose a JSON file</button></li>
+          <li data-route="assessed"><div><b>Continue with the guided assessed audit.</b> <span class="small">You score the site yourself and every figure is labelled Assessed.</span></div><button type="button" class="btn btn--ink" data-action="m-fallback">Continue with the guided assessed audit</button></li>
+        </ol>
+        ${E.detail ? `<p class="small mono">Google's reply: ${esc(E.detail)}</p>` : ''}
+      </div>` : `<div class="notice notice--error" id="m-error" role="alert" tabindex="-1" data-code="${esc(E.code)}">
+        <h3>${E.code === 'cancelled' ? '' : 'Measurement failed: '}${esc(E.title)}</h3>
+        <p>${esc(E.message)}</p>
+        ${E.detail ? `<p class="small mono">Reported: ${esc(E.detail)}</p>` : ''}
+        <p><b>${esc(E.outcome)}</b></p>
+        <div class="btnrow">
+          ${E.retry ? '<button type="button" class="btn btn--ghost" data-action="m-retry">Try again</button>' : ''}
+          ${E.code === 'key-rejected' ? '<button type="button" class="btn btn--ghost" data-action="m-key-open">Change key</button>' : ''}
+          <button type="button" class="btn btn--ink" data-action="m-fallback">Continue with the guided assessed audit</button>
+        </div>
+        <p class="small">The guided audit needs no measurement: you score the site yourself and every figure is labelled Assessed.</p>
+      </div>`;
+    const cached = st === 'cached' && M.cached ? `<div class="notice notice--measured" id="m-cached" role="status" tabindex="-1">
+        <h3>A stored result exists for this address</h3>
+        <p>${esc(M.cached.source)}, ${esc(M.cached.strategy)}, measured ${esc(utc(M.cached.measuredAt))} (${esc(C.ageText(M.cached.measuredAt))}). It is kept in this browser.</p>
+        <div class="btnrow"><button type="button" class="btn btn--ink" data-action="m-use-cached">Use stored result</button><button type="button" class="btn btn--ghost" data-action="m-fresh">Measure again now</button></div>
+      </div>` : '';
+    body = `${err}${cached}<form id="mform" class="measure__form" novalidate>
+        ${a ? '' : `<div class="field"><label for="m-url">Page address</label><input type="text" id="m-url" name="m-url" inputmode="url" autocomplete="off" value="${esc(url)}" placeholder="example.com" aria-describedby="m-privacy"></div>`}
+        <fieldset class="seg"><legend>Device</legend>
+          ${C.STRATEGIES.map((s) => `<label><input type="radio" name="m-strategy" value="${s}"${s === strategy ? ' checked' : ''}><span>${s === 'mobile' ? 'Mobile' : 'Desktop'}</span></label>`).join('')}
+        </fieldset>
+        <p class="small measure__privacy" id="m-privacy">${PRIVACY}</p>
+        <div class="btnrow">
+          <button type="submit" class="btn btn--accent${a ? '' : ' btn--lg'}" id="m-go">${a && a.psi ? 'Re-run measurement' : 'Measure this page'}</button>
+        </div>
+        <p class="small">Sent without a key first. Google's shared keyless quota can refuse a request; if it does, AuditLoop says so and shows no score.</p>
+      </form>
+      <div class="drop" id="m-drop">
+        <p><b>Or import a report file.</b> Drop a PageSpeed Insights or Lighthouse JSON file here, or choose one.</p>
+        <label class="btn btn--ghost filebtn">Import a Lighthouse report (JSON)<input type="file" id="m-file" accept=".json,application/json"></label>
+        <p class="small">The file is read in this browser and not uploaded. Its scores are labelled Measured, with the file name, the run time and the address taken from inside the file.</p>
+      </div>
+      ${keyBox()}`;
+  }
+  return `<section class="measure" id="measure" aria-labelledby="m-h" data-state="${st}">
+      <h2 id="m-h">${a ? (a.psi ? 'Measure again' : 'Measure this page') : 'Measure a live page'}</h2>
+      ${a ? `<p class="small">Address: <span class="mono">${esc(a.url)}</span></p>` : ''}
+      ${body}
+    </section>`;
+}
+function keyBox() {
+  const k = store.loadKey();
+  return `<details class="keybox" id="m-keybox"${M.keyOpen ? ' open' : ''}>
+      <summary>${k ? 'Your own Google API key is saved in this browser' : 'Use your own Google API key (optional)'}</summary>
+      <div class="keybox__body">
+        <p class="small">A measurement is always tried without a key first. If Google refuses it because the shared quota is used up, a key saved here is used for a second attempt. To get a free key: open Google Cloud Console, enable the "PageSpeed Insights API" for a project, then create an API key under Credentials.</p>
+        <div class="field"><label for="m-key">Google API key</label>
+          <div class="keybox__row"><input type="password" id="m-key" autocomplete="off" placeholder="${k ? 'Paste a new key to replace the saved one' : 'Paste your key'}" autocapitalize="off" spellcheck="false" aria-describedby="m-key-status m-key-warn"${M.keyErr ? ' aria-invalid="true"' : ''}><button type="button" class="btn btn--ghost" data-action="m-key-show" aria-pressed="false" aria-controls="m-key">Show</button></div>
+        </div>
+        <p class="small${M.keyErr ? ' err' : ''}" id="m-key-status" role="status">${esc(M.keyErr || M.keyMsg || (k ? `Saved key: ${C.maskKey(k)}` : 'No key saved.'))}</p>
+        <div class="btnrow"><button type="button" class="btn btn--ink" data-action="m-key-save">Save key</button>${k ? '<button type="button" class="btn btn--quiet" data-action="m-key-clear">Clear key</button>' : ''}</div>
+        <p class="small keybox__warn" id="m-key-warn"><b>Do not share this key.</b> It is stored only in this browser (localStorage item auditloop_psi_key) and sent only to Google PageSpeed Insights as the key of a measurement request. It is never put in an audit, report, export, verdict card or email. Anyone using this browser profile can read it, so clear it on a shared computer.</p>
+      </div>
+    </details>`;
+}
+function mKeySave() {
+  const k = C.cleanKey(($('#m-key') || {}).value);
+  M.keyOpen = true;
+  M.keyMsg = '';
+  M.keyErr = k.ok ? '' : k.error;
+  if (k.ok) {
+    if (store.saveKey(k.key)) M.keyMsg = `Key saved in this browser: ${C.maskKey(k.key)}. It is used only if Google refuses the request without a key.`;
+    else M.keyErr = 'The key could not be saved: this browser is blocking storage.';
+  }
+  refreshMeasure(M.keyErr ? '#m-key' : '[data-action="m-key-clear"]');
+  announce(M.keyErr || 'API key saved in this browser.');
+}
+function mKeyClear() {
+  store.clearKey();
+  M.keyOpen = true;
+  M.keyErr = '';
+  M.keyMsg = 'Key cleared from this browser.';
+  refreshMeasure('#m-key');
+  announce('API key cleared.');
+}
+function mKeyOpen() {
+  M.keyOpen = true;
+  const d = $('#m-keybox');
+  if (!d) return;
+  d.open = true;
+  const i = $('#m-key');
+  i.focus();
+  i.scrollIntoView({ block: 'center' });
+}
+function mKeyShow(btn) {
+  const i = $('#m-key');
+  const show = i.type === 'password';
+  i.type = show ? 'text' : 'password';
+  btn.textContent = show ? 'Hide' : 'Show';
+  btn.setAttribute('aria-pressed', String(show));
+}
+function refreshMeasure(focusSel) {
+  const el = $('#measure');
+  if (!el) return;
+  el.outerHTML = measureHTML(mScope());
+  if (focusSel) { const t = $(focusSel); if (t) t.focus(); }
+}
+function mStop() {
+  clearInterval(M.timer);
+  M.timer = 0;
+  M.ctl = null;
+}
+function mFail(error, focus = '#m-error') {
+  mStop();
+  M.status = 'error';
+  M.error = error;
+  refreshMeasure(focus);
+  announce(`Measurement failed. ${error.title}. No scores were recorded.`);
+}
+function mDone(parsed, a) {
+  mStop();
+  const run = parsed.run;
+  const cache = store.loadPsiCache();
+  const prior = cache[C.psiCacheKey(run.requestedUrl, run.strategy)] || null;
+  let audit = a || C.sanitizeAudit({ name: C.hostOf(run.requestedUrl), url: run.requestedUrl, date: C.today(), createdAt: Date.now() });
+  audit = C.applyRun(audit, run, a && a.psi ? a.psi : prior);
+  store.savePsiRun(run);
+  if (a) S.audits = S.audits.map((x) => (x.id === a.id ? audit : x));
+  else S.audits = [...S.audits, audit];
+  persist();
+  M.status = 'idle';
+  M.error = null;
+  M.cached = null;
+  S.mWarnings = parsed.warnings || [];
+  toast(`Measured: ${run.issues.length} finding${run.issues.length === 1 ? '' : 's'} added from Lighthouse`);
+  go(`#/audit/${audit.id}`);
+}
+async function measure({ fresh = false } = {}) {
+  const a = mScope();
+  const raw = a ? a.url : M.url;
+  const n = C.normalizeUrl(raw);
+  M.auditId = a ? a.id : null;
+  if (!n.ok || /^https?:\/\/localhost\b/i.test(n.url || '')) {
+    mFail(C.mapPsiError({ kind: 'invalid-url', detail: n.ok ? 'Google cannot reach an address on your own computer.' : n.error }));
+    return;
+  }
+  const url = n.url;
+  M.url = url;
+  if (!fresh) {
+    const hit = store.loadPsiCache()[C.psiCacheKey(url, M.strategy)];
+    if (hit && !(a && a.psi && a.psi.measuredAt === hit.measuredAt)) {
+      M.status = 'cached';
+      M.cached = hit;
+      M.error = null;
+      refreshMeasure('#m-cached');
+      return;
+    }
+  }
+  const ctl = new AbortController();
+  M.ctl = ctl;
+  M.reason = '';
+  M.status = 'loading';
+  M.keyed = false;
+  M.error = null;
+  M.started = Date.now();
+  refreshMeasure('[data-action="m-cancel"]');
+  announce('Measuring with Google PageSpeed Insights.');
+  M.timer = setInterval(() => {
+    const s = Math.floor((Date.now() - M.started) / 1000);
+    const el = $('#m-elapsed');
+    if (el) el.textContent = String(s);
+    if (Date.now() - M.started >= C.PSI_TIMEOUT_MS && M.ctl === ctl) { M.reason = 'timeout'; ctl.abort(); }
+  }, 250);
+  // Always tried without a key first. A saved key is used for one second attempt, and only after a quota refusal.
+  const key = store.loadKey();
+  let res;
+  let json = null;
+  let keyed = false;
+  for (;;) {
+    try {
+      res = await fetch(C.psiRequestUrl(url, M.strategy, keyed ? key : ''), { signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    } catch (e) {
+      if (M.ctl !== ctl && M.reason !== 'cancelled') return;
+      mFail(C.mapPsiError({ kind: M.reason || 'network', detail: M.reason ? '' : C.redactKey(String((e && e.message) || ''), key), keyed }), M.reason === 'cancelled' ? '#m-go' : '#m-error');
+      return;
+    }
+    json = null;
+    try { json = await res.json(); } catch { json = null; }
+    if (M.ctl !== ctl) return;
+    if (res.ok) break;
+    const error = C.mapPsiError({ kind: 'http', status: res.status, body: json, keyed });
+    if (error.code === 'quota' && key && !keyed) {
+      keyed = true;
+      M.keyed = true;
+      const note = $('#m-keyed');
+      if (note) note.textContent = 'Google refused the request without a key (shared quota used up), so it is being sent again with your own API key.';
+      continue;
+    }
+    error.detail = C.redactKey(error.detail, key);
+    mFail(error);
+    return;
+  }
+  const parsed = C.parsePsi(json, { requestedUrl: url, strategy: M.strategy });
+  if (!parsed.ok) { mFail(parsed.error); return; }
+  mDone(parsed, a);
+}
+function mCancel() {
+  if (!M.ctl) return;
+  M.reason = 'cancelled';
+  M.ctl.abort();
+}
+function mUseCached() {
+  const a = mScope();
+  if (!M.cached) return;
+  mDone({ run: M.cached, warnings: [] }, a);
+}
+function mFallback() {
+  const a = mScope();
+  M.status = 'idle';
+  M.error = null;
+  if (a) { go(`#/audit/${a.id}/checks`); return; }
+  const d = draft();
+  if (!C.draftHasContent(d)) {
+    const n = C.normalizeUrl(M.url);
+    d.fields.url = n.ok ? n.url : M.url;
+    if (n.ok) d.fields.name = C.hostOf(n.url);
+    saveDraft();
+  }
+  go('#/new');
+}
+async function mImport(file) {
+  const a = mScope();
+  M.auditId = a ? a.id : null;
+  const name = String(file.name || '').slice(0, 120);
+  if (file.size > 30 * 1024 * 1024) { mFail(C.mapPsiError({ kind: 'bad-file', detail: `"${name}" is larger than 30 MB, which is bigger than any Lighthouse report.` })); return; }
+  let json;
+  try { json = JSON.parse(await file.text()); } catch { mFail(C.mapPsiError({ kind: 'bad-file', detail: `"${name}" is not valid JSON.` })); return; }
+  const parsed = C.parsePsi(json, { origin: 'file', fileName: name });
+  if (!parsed.ok) { mFail(parsed.error); return; }
+  if (!C.normalizeUrl(parsed.run.requestedUrl).ok) { mFail(C.mapPsiError({ kind: 'bad-file', detail: 'The report does not name the page it measured.' })); return; }
+  if (a && !C.sameUrl(a.url, parsed.run.requestedUrl) && !C.sameUrl(a.url, parsed.run.finalUrl)) {
+    mFail(C.mapPsiError({ kind: 'bad-file', detail: `This report is for ${parsed.run.requestedUrl}, not for this audit's address.` }));
+    return;
+  }
+  if (a) parsed.run.requestedUrl = C.normalizeUrl(a.url).url;
+  mDone(parsed, a);
+}
+function removeMeasurement(a) {
+  confirmDialog({ title: 'Remove this measurement?', body: 'The measured scores and the unedited findings generated from it are removed from this audit. Findings you wrote or reworded are kept.', ok: 'Remove measurement' }).then((yes) => {
+    if (!yes) return;
+    const next = C.removeRun(a);
+    S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
+    persist();
+    render();
+    toast('Measurement removed');
+  });
+}
+
+/* measured result block: overview and report */
+function psiBlock(a, { controls = true } = {}) {
+  const p = a.psi;
+  if (!p) return '';
+  const d = C.runDelta(a);
+  const arrow = (n) => (n > 0 ? 'up' : n < 0 ? 'down' : 'no change');
+  return `<div class="psi prov-measured" id="psi" data-origin="${p.origin}">
+      <div class="psi__head">${tag('measured')}<b>${esc(p.source)}</b></div>
+      <dl class="psi__facts">
+        <div><dt>Device</dt><dd id="psi-strategy">${esc(p.strategy)}</dd></div>
+        <div><dt>Measured at</dt><dd id="psi-at">${esc(utc(p.measuredAt))}${controls ? ` <span class="small" id="psi-age">(${esc(C.ageText(p.measuredAt))})</span>` : ''}</dd></div>
+        <div><dt>Requested URL</dt><dd class="mono">${esc(p.requestedUrl)}</dd></div>
+        <div><dt>Final URL after redirects</dt><dd class="mono" id="psi-final">${esc(p.finalUrl)}</dd></div>
+      </dl>
+      ${p.metrics.length ? `<ul class="psi__metrics" aria-label="Lab metrics">${p.metrics.map((m) => `<li><span class="psi__ml">${esc(m.label)}</span><b>${esc(m.display)}</b></li>`).join('')}</ul>` : '<p class="small">No lab metrics were returned.</p>'}
+      <p class="small">Lab data: one simulated ${esc(p.strategy)} page load run by Lighthouse. It is not field data from real visitors and it changes from run to run.${p.metrics.some((m) => m.id === 'interaction-to-next-paint') ? '' : ' INP needs real interactions, so a lab run reports Total Blocking Time instead.'}</p>
+      ${p.missing.length ? `<p class="small" id="psi-missing"><b>Not returned:</b> ${p.missing.map((id) => C.categoryById(id).label).join(', ')}. Left unscored, not estimated.</p>` : ''}
+      ${d ? `<div class="psi__delta" id="psi-delta"><p class="eyebrow">Change since the previous stored run (${esc(utc(d.before))})</p>
+        <table class="rtable"><thead><tr><th scope="col">Category</th><th scope="col">Before</th><th scope="col">Now</th><th scope="col">Change</th></tr></thead>
+        <tbody>${d.scores.map((s) => `<tr><th scope="row">${s.label}</th><td>${s.before}</td><td>${s.after}</td><td data-delta="${s.delta}">${s.text} (${arrow(s.delta)})</td></tr>`).join('')}
+        ${d.metrics.map((m) => `<tr><th scope="row">${esc(m.label)}</th><td>${esc(m.before)}</td><td>${esc(m.after)}</td><td>${m.better == null ? 'no change' : m.better ? 'lower (better)' : 'higher (worse)'}</td></tr>`).join('')}</tbody></table>
+        <p class="small">Both runs are real stored measurements of the same address and device. Lab scores move a few points between runs on their own.</p></div>`
+    : `<p class="small" id="psi-nodelta">No earlier stored run for this address and device, so no comparison is shown.</p>`}
+      ${p.issuesTotal > p.issues.length ? `<p class="small">Lighthouse flagged ${p.issuesTotal} audits. The ${p.issues.length} with the highest derived impact became findings.</p>` : ''}
+      <div class="btnrow${controls ? ' no-print' : ''}">
+        <a class="btn btn--ghost" href="${esc(C.psiReportUrl(p.requestedUrl, p.strategy))}" target="_blank" rel="noopener noreferrer" data-ext>Open in PageSpeed Insights ↗</a>
+        ${controls ? '<button type="button" class="btn btn--quiet" data-action="m-remove">Remove measurement</button>' : ''}
+      </div>
+    </div>`;
+}
+function measureSection(a) {
+  if (a.demo) return '';
+  const cs = C.checkScore(a.checks);
+  const warn = (S.mWarnings || []).map((w) => `<div class="notice notice--warn" role="status"><p>${esc(w)}</p></div>`).join('');
+  S.mWarnings = [];
+  return `<section class="sec" aria-labelledby="h-measure">
+      <div class="sec__head"><h2 id="h-measure">Measurement</h2><p class="eyebrow">${a.psi ? 'Measured · lab data' : 'Not measured'}</p></div>
+      ${warn}
+      ${a.psi ? psiBlock(a) : '<p class="sec__sub">No tool has measured this page for this audit. Scores below come from your own findings and checks unless you measure it.</p>'}
+      ${measureHTML(a)}
+      ${dnsBlock(a)}
+      ${cs.answered ? '' : `<div class="notice notice--truth" id="checks-prompt"><p><b>Next: guided checks.</b> A tool cannot judge whether the page persuades. Answer ${C.CHECKS.length} short checks to score the Guided track.</p><div class="btnrow"><a class="btn btn--ink" href="#/audit/${esc(a.id)}/checks">Answer guided checks</a></div></div>`}
+    </section>`;
+}
+
+/* conversion checks tab */
+function checksBar(a) {
+  const cs = C.checkScore(a.checks);
+  return `<div><p class="eyebrow">Guided checks score</p><p class="livebar__score" id="ck-score" data-score="${cs.score ?? ''}">${cs.score == null ? 'N/A' : cs.score} <small>/ 100</small></p></div>
+    <div class="over__meta">${tag('assessed')}</div>
+    <div class="livebar__top"><p class="eyebrow">Answered</p><b id="ck-count" data-coverage>${cs.answered + cs.na} of ${cs.total}</b></div>`;
+}
+function viewChecks(a) {
+  const groups = [...new Set(C.CHECKS.map((k) => k.group))];
+  return shell(a, 'checks', `
+    <section class="sec" aria-labelledby="h-checks">
+      <div class="sec__head"><h2 id="h-checks">Guided checks</h2><p class="eyebrow">Your judgement · labelled Assessed</p></div>
+      <p class="sec__sub">Look at the site yourself and answer each of the ${C.CHECKS.length} checks: Pass, Partly, Fail or Not applicable. The score is the points earned out of the points available for the checks you scored. It feeds the Guided track only. Each Fail or Partly adds an editable finding. Nothing here is measured by a tool.</p>
+      <div class="livebar on-dark" id="ckbar" role="status">${checksBar(a)}</div>
+      <form id="ckform" class="checks" novalidate>
+        ${groups.map((g) => `<div class="checks__group"><h3>${esc(g)}</h3>${C.CHECKS.filter((k) => k.group === g).map((k) => `<fieldset class="check" data-check="${k.id}"><legend>${esc(k.q)}</legend><div class="check__opts">${Object.entries(C.CHECK_ANSWERS).map(([id, an]) => `<label><input type="radio" name="ck-${k.id}" value="${id}"${a.checks[k.id] === id ? ' checked' : ''}><span>${an.label}</span></label>`).join('')}</div><div class="field check__note"><label for="ckn-${k.id}">Note <span class="opt">(optional, shown on the receipt)</span></label><input type="text" id="ckn-${k.id}" data-cknote="${k.id}" maxlength="300" autocomplete="off" value="${esc((a.checkNotes || {})[k.id] || '')}"></div></fieldset>`).join('')}</div>`).join('')}
+      </form>
+      <div class="btnrow"><a class="btn btn--ink" href="#/audit/${esc(a.id)}">See the verdict</a><a class="btn btn--ghost" href="#/audit/${esc(a.id)}/findings">Edit findings</a><button type="button" class="btn btn--quiet" data-action="ck-clear">Clear answers</button></div>
+    </section>`);
+}
+function onCheck(t) {
+  const a = currentAudit();
+  if (!a) return;
+  const next = C.setCheck(a, t.name.slice(3), t.value);
+  next.edited = true;
+  S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
+  persist();
+  const bar = $('#ckbar');
+  if (bar) bar.innerHTML = checksBar(next);
+  $$('[data-cta]').forEach((el) => { el.href = C.mailtoFor(next); });
+}
+function clearChecks(a) {
+  let next = a;
+  for (const k of C.CHECKS) next = C.setCheck(next, k.id, null);
+  next.edited = true;
+  S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
+  persist();
+  render({ focus: false });
+  const b = $('[data-action="ck-clear"]');
+  if (b) b.focus();
+  toast('Guided check answers cleared');
+}
+const findingNote = (f) => (f.psi
+  ? `<p class="small fed__src" data-src="psi">${tag('measured')} Generated from the Lighthouse audit "${esc(f.psi.auditId)}". It stays Measured while its title, action and evidence are unchanged. Reword any of them and it is labelled Assessed, because the words are then yours. Impact and effort are yours to adjust.</p>`
+  : f.dns ? `<p class="small fed__src" data-src="dns">${tag('measured')} Generated from the DNS check "${esc(f.dns.rule)}" (${esc(C.DNS_SOURCE)}). It stays Measured while its title, action and evidence are unchanged. Reword any of them and it is labelled Assessed.</p>`
+  : f.check ? `<p class="small fed__src" data-src="check">${tag('assessed')} Generated from a guided check you answered.</p>` : '');
+
 /* ---------- render ---------- */
 function render({ focus = true } = {}) {
   const r = route();
@@ -852,11 +1442,12 @@ function render({ focus = true } = {}) {
     const a = find(r.id);
     if (!a) html = viewMissing('Audit');
     else {
-      const view = { overview: viewOverview, findings: viewFindings, report: viewReport, verdict: viewVerdict }[r.tab];
+      const view = { overview: viewOverview, checks: viewChecks, findings: viewFindings, report: viewReport, verdict: viewVerdict }[r.tab];
       html = view ? view(a) : viewMissing('Page');
       title = `${a.name}${a.demo ? ' (fictional demo)' : ''} · AuditLoop`;
     }
-  } else html = viewMissing('Page');
+  } else if (r.name === 'shared') { html = viewShared(r); title = 'Shared audit (read-only) · AuditLoop'; }
+  else html = viewMissing('Page');
   app.innerHTML = html;
   app.removeAttribute('aria-busy');
   document.title = title;
@@ -871,7 +1462,7 @@ function render({ focus = true } = {}) {
   activateDials();
   initReveal();
   if (S.pendingFix) { const id = S.pendingFix; S.pendingFix = null; showFix(id); }
-  syncMcta(r.name === 'audit' ? find(r.id) : null);
+  syncMcta(r.name === 'audit' ? find(r.id) : r.name === 'shared' ? currentAudit() : null);
   if (S.printAfter && r.name === 'audit' && r.tab === 'report') {
     S.printAfter = false;
     setTimeout(() => window.print(), 80);
@@ -898,6 +1489,7 @@ async function copySummary(a) {
 // Native share sheet where the browser has one; otherwise copy the verdict text. Cancelling is not an error.
 async function shareVerdict(a) {
   const data = { title: `AuditLoop verdict: ${a.name}`, text: C.verdictText(a) };
+  try { const l = await shareLinkFor(a); if (!l.tooLong) data.url = l.url; } catch { /* text only */ }
   if (typeof navigator.share === 'function') {
     try {
       await navigator.share(data);
@@ -925,7 +1517,7 @@ function syncMcta(a) {
 }
 function printReport(a) {
   const r = route();
-  if (r.name === 'audit' && r.tab === 'report') { window.print(); return; }
+  if (r.name === 'shared' || (r.name === 'audit' && r.tab === 'report')) { window.print(); return; }
   S.printAfter = true;
   go(`#/audit/${a.id}/report`);
 }
@@ -1021,7 +1613,7 @@ function drawCard(a, scale = C.CARD_SCALE) {
   // verdict sentence first: at most 3 lines, shrunk then clamped
   x.fillStyle = MUTE; x.font = `600 18px ${MONO}`;
   x.fillText('VERDICT', L, 148);
-  const TEXT_W = 690;
+  const TEXT_W = 660;
   let size = 50;
   x.font = `700 ${size}px ${SANS}`;
   while (wrapText(x, spec.sentence, TEXT_W).length > 3 && size > 34) { size -= 2; x.font = `700 ${size}px ${SANS}`; }
@@ -1031,30 +1623,36 @@ function drawCard(a, scale = C.CARD_SCALE) {
   lines.forEach((ln, i) => x.fillText(ln, L, 200 + i * lh));
   x.fillStyle = MUTE; x.font = `400 19px ${MONO}`;
   x.fillText(fitText(x, `${spec.name} · ${spec.host}`, TEXT_W), L, 356);
-  // score dial: ring ends at y 308; band label 344; provenance label 372; rule at 400
-  const cx = 986; const cy = 212; const lit = spec.scoreText === 'N/A' ? 0 : Math.round((Number(spec.scoreText) / 100) * TICKS);
-  x.lineCap = 'round';
-  for (let i = 0; i < TICKS; i += 1) {
-    const ang = (i / TICKS) * Math.PI * 2 - Math.PI / 2;
-    const r1 = 86; const r2 = i % 4 === 0 ? 66 : 72;
-    x.strokeStyle = i < lit ? COBALT : '#4A4F57';
-    x.lineWidth = 5; x.setLineDash([]);
-    x.beginPath(); x.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1); x.lineTo(cx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2); x.stroke();
-  }
-  x.lineCap = 'butt';
-  x.lineWidth = 3; x.strokeStyle = HUE[spec.basis] || MUTE; x.setLineDash(DASH[spec.basis] || DASH.none);
-  x.beginPath(); x.arc(cx, cy, 96, 0, Math.PI * 2); x.stroke();
-  x.setLineDash([]);
-  x.textAlign = 'center';
-  x.fillStyle = PAPER; x.font = `700 66px ${SANS}`;
-  x.fillText(spec.scoreText, cx, cy + 18);
-  x.fillStyle = MUTE; x.font = `600 15px ${MONO}`;
-  x.fillText('/ 100', cx, cy + 44);
-  x.fillStyle = PAPER; x.font = `600 21px ${MONO}`;
-  x.fillText(fitText(x, spec.bandLabel.toUpperCase(), 280), cx, 344);
-  x.fillStyle = MUTE; x.font = `600 15px ${MONO}`;
-  x.fillText(fitText(x, `SCORE: ${spec.basisLabel.toUpperCase()}`, 280), cx, 372);
-  x.textAlign = 'left';
+  // two track dials, side by side, never one combined number. Labels end at y 372; rule at 400.
+  spec.tracks.forEach((t, ti) => {
+    const cx = 880 + ti * 176; const cy = 196;
+    const lit = t.scoreText === 'N/A' ? 0 : Math.round((Number(t.scoreText) / 100) * TICKS);
+    x.lineCap = 'round';
+    for (let i = 0; i < TICKS; i += 1) {
+      const ang = (i / TICKS) * Math.PI * 2 - Math.PI / 2;
+      const r1 = 62; const r2 = i % 4 === 0 ? 48 : 52;
+      x.strokeStyle = i < lit ? COBALT : '#4A4F57';
+      x.lineWidth = 4; x.setLineDash([]);
+      x.beginPath(); x.moveTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1); x.lineTo(cx + Math.cos(ang) * r2, cy + Math.sin(ang) * r2); x.stroke();
+    }
+    x.lineCap = 'butt';
+    x.lineWidth = 3; x.strokeStyle = HUE[t.basis] || MUTE; x.setLineDash(DASH[t.basis] || DASH.none);
+    x.beginPath(); x.arc(cx, cy, 71, 0, Math.PI * 2); x.stroke();
+    x.setLineDash([]);
+    x.textAlign = 'center';
+    x.fillStyle = PAPER; x.font = `700 ${t.scoreText === 'N/A' ? 34 : 46}px ${SANS}`;
+    x.fillText(t.scoreText, cx, cy + 12);
+    x.fillStyle = MUTE; x.font = `600 12px ${MONO}`;
+    x.fillText('/ 100', cx, cy + 32);
+    x.fillStyle = HUE[t.basis] || MUTE; x.font = `600 15px ${MONO}`;
+    x.fillText(fitText(x, `${t.label.toUpperCase()} TRACK`, 166), cx, 300);
+    x.fillStyle = PAPER; x.font = `600 17px ${MONO}`;
+    x.fillText(fitText(x, t.bandLabel.toUpperCase(), 166), cx, 324);
+    x.fillStyle = MUTE; x.font = `600 12px ${MONO}`;
+    x.fillText(fitText(x, `COVERAGE ${t.coverage}`, 166), cx, 346);
+    x.fillText(fitText(x, `CONFIDENCE ${t.confidence.toUpperCase()}`, 166), cx, 364);
+    x.textAlign = 'left';
+  });
   // top fixes
   hair(400);
   let y = 438;
@@ -1184,12 +1782,13 @@ function refreshLive(ctx) {
   const bar = $('#livebar');
   if (bar) bar.innerHTML = liveBarHTML(ctx.audit);
   const v = C.verdict(ctx.audit);
-  announce(v.score == null ? 'No score yet.' : `Overall score ${v.score}, ${v.band.label}.${v.topFixes[0] ? ` First fix: ${v.topFixes[0].finding.title}.` : ''}`);
+  announce(v.tracks.every((t) => t.score == null) ? 'No score yet.' : `${v.trackLine}${v.topFixes[0] ? ` First fix: ${v.topFixes[0].finding.title}.` : ''}`);
   $$('[data-cta]').forEach((el) => { el.href = C.mailtoFor(ctx.audit); });
 }
 function rerenderFed(ctx, focusSel) {
   const fed = $('#fed');
   if (!fed) return;
+  if (ctx.audit) refreshRegister(ctx.audit);
   const list = ctx.get();
   fed.innerHTML = list.map((f, i) => fedItem(f, i, list.length)).join('');
   const empty = $('#fed-empty');
@@ -1271,6 +1870,12 @@ document.addEventListener('click', (e) => {
     case 'card-png2x': if (a) downloadCard(a, { scale: 2 }); break;
     case 'share': if (a) shareVerdict(a); break;
     case 'copy-summary': if (a) copySummary(a); break;
+    case 'share-link': if (a) copyShareLink(a); break;
+    case 'export-json': if (a) exportAudit(a); break;
+    case 'shared-save': saveShared(); break;
+    case 'd-go': if (a && !a.shared) runDns(a); break;
+    case 'd-remove': if (a && !a.shared) removeDnsResults(a); break;
+    case 'reg-edit': { e.preventDefault(); const t = $(`#ff-${CSS.escape(el.dataset.id)}-title`); if (t) { t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true }); } break; }
     case 'goto-fix': gotoFix(el.dataset.id); break;
     case 'card-copy': if (a) copyVerdict(a); break;
     case 'edit-details': e.preventDefault(); if (a) startEdit(a); break;
@@ -1312,6 +1917,18 @@ document.addEventListener('click', (e) => {
       if (t) t.focus();
       break;
     }
+    case 'm-cancel': mCancel(); break;
+    case 'm-retry': measure({ fresh: true }); break;
+    case 'm-fresh': measure({ fresh: true }); break;
+    case 'm-use-cached': mUseCached(); break;
+    case 'm-fallback': mFallback(); break;
+    case 'm-key-save': mKeySave(); break;
+    case 'm-key-clear': mKeyClear(); break;
+    case 'm-key-open': mKeyOpen(); break;
+    case 'm-key-show': mKeyShow(el); break;
+    case 'm-import-open': { const f = $('#m-file'); if (f) { f.focus(); f.click(); } break; }
+    case 'm-remove': if (a) removeMeasurement(a); break;
+    case 'ck-clear': if (a) clearChecks(a); break;
     case 'f-add': case 'f-up': case 'f-down': case 'f-del': findingAction(action, el); break;
     default:
   }
@@ -1319,6 +1936,34 @@ document.addEventListener('click', (e) => {
 
 function onEdit(e) {
   const t = e.target;
+  if (t.id === 'm-url') { M.url = t.value; return; }
+  if (t.name === 'm-strategy') { if (t.checked) M.strategy = t.value; return; }
+  if (t.id === 'm-file') { if (e.type === 'change' && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; mImport(f); } return; }
+  if (t.id === 'm-key') { if (M.keyErr) { M.keyErr = ''; t.removeAttribute('aria-invalid'); const st = $('#m-key-status'); st.textContent = ''; st.classList.remove('err'); } return; }
+  if (t.name && t.name.startsWith('ck-')) { if (e.type === 'change' && t.checked) onCheck(t); return; }
+  if (t.dataset.reg) { if (e.type === 'change') { REG[t.dataset.reg] = t.value; refreshRegister(currentAudit(), `#reg-${t.dataset.reg}`); } return; }
+  if (t.dataset.regStatus) {
+    if (e.type !== 'change') return;
+    const ctx = fctx();
+    const f = ctx && ctx.get().find((x) => x.id === t.dataset.regStatus);
+    if (!f) return;
+    f.status = t.value;
+    ctx.save();
+    const inEd = $(`#ff-${CSS.escape(f.id)}-status`);
+    if (inEd) inEd.value = f.status;
+    refreshRegister(ctx.audit, `#reg-st-${CSS.escape(f.id)}`);
+    announce(`Status set to ${C.statusById(f.status).label}.`);
+    return;
+  }
+  if (t.dataset.cknote) {
+    const a = currentAudit();
+    if (!a || a.shared) return;
+    const next = C.setCheckNote(a, t.dataset.cknote, t.value);
+    next.edited = true;
+    S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
+    persist();
+    return;
+  }
   if (t.dataset.draft) {
     const d = draft();
     d.fields[t.dataset.draft] = t.value;
@@ -1337,6 +1982,7 @@ function onEdit(e) {
     ctx.save();
     clearFieldError(t, `finding:${f.id}:${k}`);
     refreshLive(ctx);
+    if (ctx.audit && (e.type === 'change' || k === 'owner' || k === 'title')) refreshRegister(ctx.audit);
   }
 }
 function clearFieldError(input, key) {
@@ -1346,10 +1992,26 @@ function clearFieldError(input, key) {
   const msg = document.getElementById(`${input.id}-e`);
   if (msg) msg.remove();
 }
+document.addEventListener('toggle', (e) => { if (e.target.id === 'm-keybox') M.keyOpen = e.target.open; }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'm-key') { e.preventDefault(); mKeySave(); } });
+// Drag and drop a Lighthouse JSON file onto the import area.
+const dropZone = (e) => (e.target && e.target.closest ? e.target.closest('#m-drop') : null);
+document.addEventListener('dragover', (e) => { const z = dropZone(e); if (!z) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; z.classList.add('is-over'); });
+document.addEventListener('dragleave', (e) => { const z = dropZone(e); if (z && !z.contains(e.relatedTarget)) z.classList.remove('is-over'); });
+document.addEventListener('drop', (e) => {
+  const z = dropZone(e);
+  if (!z) return;
+  e.preventDefault();
+  z.classList.remove('is-over');
+  const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if (f) mImport(f);
+  else mFail(C.mapPsiError({ kind: 'bad-file', detail: 'Nothing readable was dropped. Drop one JSON file.' }));
+});
 document.addEventListener('input', onEdit);
 document.addEventListener('change', onEdit);
 document.addEventListener('submit', (e) => {
   if (e.target.id === 'wiz') { e.preventDefault(); wizNext(); }
+  if (e.target.id === 'mform' || e.target.id === 'ckform') { e.preventDefault(); if (e.target.id === 'mform') { const r = $('input[name="m-strategy"]:checked'); if (r) M.strategy = r.value; measure(); } }
 });
 document.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
@@ -1359,6 +2021,8 @@ document.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('hashchange', () => {
+  if (M.ctl) { M.reason = 'left'; const c = M.ctl; mStop(); c.abort(); }
+  if (M.status !== 'error' || M.auditId !== (mScope() ? mScope().id : null)) { M.status = 'idle'; M.error = null; }
   if (drawer.open) { drawerOpener = null; drawer.close(); }
   S.errors = {};
   S.warnings = [];
