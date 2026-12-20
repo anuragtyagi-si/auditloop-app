@@ -99,7 +99,13 @@ One real keyless request was made from the build machine to `runPagespeed?url=ht
 
 ## 6. Deployment and live verification
 
-@@LIVE@@
+- Commit `296a5f6e4d3a82949d447e2d7d86f8e1b959c2ef` on `main` (app). A later docs-only commit adds this section. No force-push.
+- Pages served the new build about 40 seconds after the push; HTTP 200; `index.html`, `app.js`, `core.js` and `app.css` are byte-identical to the commit.
+- The v3 suite pointed at the live URL (PSI and DNS mocked): 166 / 166 at 1920, 163 / 163 at 390 and 320; console errors 0, CSP violations 0, no unmocked external request, no overflow.
+- Real requests from the live origin in headless Chrome, not mocked:
+  - PageSpeed Insights, keyless, `https://example.com`: **HTTP 429**, "Quota exceeded ... Queries per day". The reply was readable by the page (CORS allowed), so the app shows its 429 screen. No live PSI success has been observed.
+  - Google Public DNS for `w3.org`: SPF, DMARC and MX all answered HTTP 200, Status 0, with real records, and the CSP allowed the requests.
+- The flow, v2.1 and click-test suites were run on the same files locally, not against the live URL.
 
 ## 7. P0 landed, and what is deferred
 
