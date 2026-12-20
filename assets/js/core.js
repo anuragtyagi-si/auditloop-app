@@ -136,6 +136,8 @@ export function sanitizeAudit(r = {}) {
     checkNotes: sanitizeCheckNotes(r.checkNotes),
     dns: sanitizeDns(r.dns),
     ...(r.shared === true ? { shared: true } : {}),
+    // v2.2: the finding order as it stood before the first manual reorder, so it can be restored.
+    ...(Array.isArray(r.order0) ? { order0: r.order0.map(str).slice(0, 500) } : {}),
     findings: Array.isArray(r.findings) ? r.findings.map(sanitizeFinding) : [],
     createdAt: Number(r.createdAt) || Date.now(),
     updatedAt: Number(r.updatedAt) || Date.now(),

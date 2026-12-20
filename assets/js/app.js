@@ -1,6 +1,8 @@
 // AuditLoop v2 — UI. Vanilla ES module, no dependencies, CSP self-only (no inline script/style).
 import * as C from './core.js';
 import { DEMOS } from './demos.js';
+import * as V from './v22.js';
+import * as CH from './channel.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -24,8 +26,23 @@ function pickStorage() {
     return C.memoryStorage();
   }
 }
-const store = C.createStore(pickStorage());
-const loaded = store.load();
+const storage = pickStorage();
+const store = C.createStore(storage);
+const store22 = V.createStore22(storage);
+// v2.2 write guard. unknown: saved data is from a newer schema; stale: another tab wrote after this
+// tab loaded; failed: the last save did not reach storage. unknown and stale make this tab read-only.
+const LOCK = { unknown: store22.unknownSchema(), stale: false, failed: false, journal: null };
+const locked = () => LOCK.unknown || LOCK.stale;
+for (const k of ['saveAudits', 'saveDraft', 'savePsiRun', 'saveKey']) { const fn = store[k].bind(store); store[k] = (...args) => (locked() ? false : fn(...args)); }
+// Unknown data is shown as far as it can be read and is never rewritten, moved or replaced.
+function readOnlyLoad() {
+  let audits = [];
+  try { const v = JSON.parse(storage.getItem(C.KEYS.audits)); if (Array.isArray(v)) audits = v.filter((x) => x && typeof x === 'object').map(C.sanitizeAudit); } catch { /* unreadable: left untouched */ }
+  return { audits, draft: null, corrupt: false };
+}
+const loaded = LOCK.unknown ? readOnlyLoad() : store.load();
+const W = { wv: store22.meta().wv, edit: {} };
+const editRev = (id) => (W.edit[id] || 0) + 1;
 const S = {
   audits: C.mergeDemos(loaded.audits, DEMOS),
   draft: loaded.draft,
@@ -35,8 +52,27 @@ const S = {
   first: true,
   printAfter: false,
 };
-const persist = () => {
-  if (!store.saveAudits(C.persistable(S.audits))) toast('Could not save. Browser storage is full or blocked.');
+W.savedAudits = structuredClone(S.audits);
+// Every change bumps the report's in-memory edit revision and cancels outputs that were in flight.
+function touch(id) { if (id) W.edit[id] = (W.edit[id] || 0) + 1; cancelOutputs(); }
+const sameJournal = (j) => j && JSON.stringify(j) === JSON.stringify(store22.journal.read());
+const persist = ({ journal, recovered } = {}) => {
+  const cur = currentAudit();
+  touch(cur && cur.id);
+  if (locked()) { syncLock(); return false; }
+  const pending = journal ? { ...journal, wv: W.wv } : recovered;
+  const res = store22.guardedWrite(W.wv, () => {
+    if (journal) store22.journal.write(pending);
+    return store.saveAudits(C.persistable(S.audits));
+  });
+  if (res.stale) { LOCK.stale = true; syncLock(); return false; }
+  if (!res.ok) { LOCK.failed = true; toast('Could not save. Browser storage is full or blocked.'); syncLock(); return false; }
+  W.wv = res.wv;
+  W.savedAudits = structuredClone(S.audits);
+  LOCK.failed = false;
+  if (sameJournal(pending)) store22.journal.clear();
+  syncLock();
+  return true;
 };
 const find = (id) => S.audits.find((a) => a.id === id);
 const demos = () => S.audits.filter((a) => a.demo);
@@ -47,11 +83,13 @@ function route() {
   const p = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (!p.length) return { name: 'home' };
   if (p[0] === 'new') return { name: 'new' };
+  if (CH.AUDIENCES[p[0]] && p.length === 1) return { name: 'audience', id: p[0] };
   if (p[0] === 's' && p[1]) return { name: 'shared', payload: p[1] };
   if (p[0] === 'audit' && p[1]) return { name: 'audit', id: decodeURIComponent(p[1]), tab: p[2] || 'overview' };
   return { name: 'notfound' };
 }
 const go = (hash) => {
+  saveScroll();
   if (location.hash === hash) render();
   else location.hash = hash;
 };
@@ -238,8 +276,9 @@ function receiptHTML(r, { titled = false } = {}) {
 function openReceipt(kind, id, opener) {
   const a = currentAudit();
   if (!a) return;
-  const r = kind === 'score' ? C.scoreReceipt(a, id) : kind === 'dns' ? C.dnsReceipt(a, id) : C.findingReceipt(a, id);
-  if (!r) return;
+  const r0 = kind === 'score' ? C.scoreReceipt(a, id) : kind === 'dns' ? C.dnsReceipt(a, id) : C.findingReceipt(a, id);
+  if (!r0) return;
+  const r = withRechecks(a, r0);
   drawerOpener = opener || document.activeElement;
   $('#drawer-title').textContent = r.title;
   $('#drawer-body').innerHTML = `${receiptHTML(r)}<div class="btnrow">${kind === 'finding' && !a.shared ? `<button type="button" class="btn btn--ink" data-action="goto-fix" data-id="${esc(id)}">Show this fix in the list</button><a class="btn btn--ghost" href="#/audit/${esc(a.id)}/findings" data-action="drawer-close">Edit findings</a>` : ''}<a class="btn btn--ghost" href="${esc(C.mailtoFor(a))}">Ask about this</a></div>`;
@@ -437,6 +476,13 @@ function viewHome() {
     </ol>
   </section>
 
+  <section class="sec" aria-labelledby="h-who">
+    <div class="sec__head"><h2 id="h-who">Want a review done for you?</h2><p class="eyebrow">Two starting points</p></div>
+    <div class="grid who">${Object.values(CH.AUDIENCES).map((x) => `<a class="card who__card reveal" href="#/${x.id}" data-who="${x.id}"><p class="eyebrow">${x.eyebrow}</p><h3>${x.h1}</h3><p class="small">${x.positioning}</p></a>`).join('')}</div>
+  </section>
+
+  ${packagesHTML(null)}
+
   <section class="sec" aria-labelledby="h-prov">
     <div class="sec__head"><h2 id="h-prov">How to read the labels</h2><p class="eyebrow">Provenance</p></div>
     <div class="grid">
@@ -632,7 +678,10 @@ function wizCreate() {
   }
   const existing = d.editingId ? find(d.editingId) : null;
   const audit = C.draftToAudit(d, existing);
-  if (existing) S.audits = S.audits.map((a) => (a.id === existing.id ? audit : a));
+  if (existing) {
+    histChanges(existing, audit);
+    S.audits = S.audits.map((a) => (a.id === existing.id ? audit : a));
+  }
   else S.audits.push(audit);
   persist();
   S.draft = null;
@@ -703,7 +752,7 @@ function fixItem(r, a, { receipts = true } = {}) {
     <div class="fix__rank" aria-hidden="true">${pad2(r.order)}</div>
     <div class="fix__main"><h4 class="fix__title">${esc(f.title)}</h4>${f.detail ? `<p class="fix__detail">${esc(f.detail)}</p>` : ''}
       <div class="fix__meta"><span class="chip">${C.categoryById(f.category).label}</span>${sevChip(f.severity)}${tag(r.basis)}${a.demo ? demoStamp() : ''}</div>
-      ${receipts ? `<div class="fix__tools">${rbtn('finding', f.id, f.title)}</div>` : ''}</div>
+      ${receipts ? `<div class="fix__tools">${rbtn('finding', f.id, f.title)}${scopePick(a, f)}</div>` : ''}</div>
     <dl class="fix__nums">
       <div><dt>At stake / month</dt><dd>${r.revenue != null ? `<span class="fix__rev">${C.money(r.revenue, a.currency)}</span>${estTag}` : '<span class="small">Not estimated</span>'}</dd></div>
       <div><dt>Impact</dt><dd>${pips(f.impact, 'Impact')}</dd></div>
@@ -763,6 +812,7 @@ function viewOverview(a) {
     <div class="sec">
       ${verdictFirst(a)}
       ${actionBar(a, { extra: copySummaryBtn })}
+      ${hist(a.id).canUndo() || hist(a.id).canRedo() ? `<div id="histbar">${histBar(a, false)}</div>` : ''}
       <p class="small ctahint" id="act-status" role="status">Get these fixed opens an email to ${C.CTA_EMAIL} with this verdict filled in. Nothing is sent until you press send.</p>
     </div>
     <section class="sec" aria-labelledby="h-scores">
@@ -774,6 +824,7 @@ function viewOverview(a) {
       <div class="sec__head"><h2 id="h-fixes">Fix list</h2><p class="eyebrow">Tiered · revenue-ranked inside each tier</p></div>
       ${a.findings.length ? baselineNote(a) + tiersHTML(a) : noFindings(a)}
     </section>
+    ${a.findings.length && !a.shared ? `<section class="sec scope no-print" id="scope" aria-labelledby="h-scope">${scopeHTML(a)}</section>` : ''}
     ${a.findings.length ? `<div class="sec">${nextStep(a, { id: 'next-fixes' })}</div>` : ''}`);
 }
 function liveBarHTML(a) {
@@ -808,7 +859,7 @@ function registerHTML(a, { controls = true } = {}) {
         <td>${C.tierById(r.tier).label}</td><td>${C.categoryById(f.category).label}</td><td class="num">${f.impact}/5</td><td class="num">${f.effort}/5</td>
         <td>${tag(r.basis)}</td><td class="small">${esc(r.basis === 'measured' ? f.source : (f.check ? 'Guided check' : 'Auditor judgement'))}</td>
         <td>${esc(f.owner) || '<span class="muted">Unassigned</span>'}</td>
-        <td>${controls ? `<label class="sr-only" for="reg-st-${esc(f.id)}">Status of ${esc(f.title || 'finding')}</label><select id="reg-st-${esc(f.id)}" data-reg-status="${esc(f.id)}">${C.STATUSES.map((x) => opt(x.id, x.label, f.status || 'open')).join('')}</select>` : C.statusById(f.status).label}</td>
+        <td>${controls ? `<label class="sr-only" for="reg-st-${esc(f.id)}">Status of ${esc(f.title || 'finding')}</label><select id="reg-st-${esc(f.id)}" data-reg-status="${esc(f.id)}">${C.STATUSES.map((x) => opt(x.id, x.label, f.status || 'open')).join('')}</select>${scopePick(a, f, 'reg')}` : C.statusById(f.status).label}</td>
       </tr>`; }).join('')}</tbody></table></div>` : `<p class="tier__empty">${all.length ? 'No finding matches these filters.' : 'No findings yet.'}</p>`}
   </section>`;
 }
@@ -825,7 +876,9 @@ function viewFindings(a) {
       <div class="livebar on-dark" id="livebar">${liveBarHTML(a)}</div>
       <div id="register">${registerHTML(a)}</div>
       <h3 class="fed__h" id="h-fed">Edit findings</h3>
+      <div id="histbar">${histBar(a)}</div>
       ${fedHTML(a.findings)}
+      ${a.demo ? '' : `<div id="recheck">${recheckHTML(a)}</div>`}
     </section>`);
 }
 function viewReport(a) {
@@ -838,12 +891,14 @@ function viewReport(a) {
       ${actionBar(a, { extra: copySummaryBtn })}
       <p class="small" id="act-status" role="status"></p>
     </div>
+    ${a.demo ? '' : `<div id="revbox">${revisionHTML(a)}</div>`}
     ${sheetHTML(a)}`);
 }
 function sheetHTML(a) {
   const v = C.verdict(a);
   const s = C.scoreAudit(a);
-  return `<article class="sheet" id="sheet">
+  const rv = a.demo || a.shared ? null : revState(a);
+  return `<article class="sheet" id="sheet" data-report-id="${esc(a.id)}" data-kind="${V.kindOf(a)}">
       <header class="sheet__head">
         <div class="sheet__brand">${brandHTML}${modeBadge(a)}</div>
         <p class="eyebrow">Website audit</p>
@@ -853,6 +908,7 @@ function sheetHTML(a) {
           <div><dt>Date</dt><dd>${esc(a.date)}</dd></div>
           ${a.auditor ? `<div><dt>Audited by</dt><dd>${esc(a.auditor)}</dd></div>` : ''}
           ${a.industry ? `<div><dt>Industry</dt><dd>${esc(a.industry)}</dd></div>` : ''}
+          ${rv ? `<div><dt>Revision</dt><dd data-sheet-rev>${rv.final ? 'Final' : 'Draft'} · revision ${rv.number}</dd></div>` : ''}
           <div><dt>Type</dt><dd>${a.demo ? 'Fictional demo' : a.psi ? 'Measured and assessed client audit' : 'Manual client audit'}</dd></div>
         </dl>
         <div class="notice ${a.demo ? 'notice--warn' : 'notice--truth'}"><p>${a.demo ? '<b>Fictional demo.</b> This business does not exist. Every score, finding and figure in this document is invented to show how a report reads.' : a.psi ? `<b>How this audit was made.</b> Scores labelled Measured were returned by ${esc(a.psi.source)} for one simulated ${esc(a.psi.strategy)} page load on ${esc(utc(a.psi.measuredAt))}. They are lab data, not field data from real visitors. Everything labelled Assessed is the auditor's professional judgement, entered by hand.` : '<b>How this audit was made.</b> A person reviewed the site and entered every figure by hand. Assessed figures are professional judgement. Measured figures were supplied by the auditor from the source named on their receipt.'}</p></div>
@@ -873,6 +929,8 @@ function sheetHTML(a) {
           <tbody>${s.categories.map((c) => `<tr><th scope="row">${c.label}</th><td class="sc" data-score="${c.score ?? ''}">${c.score == null ? 'N/A' : c.score}</td><td>${C.band(c.score).label}</td><td>${provTags(c.basis)}</td><td>${scoreNote(c)}</td></tr>`).join('')}</tbody>
         </table>
       </section>
+
+      ${methodHTML(a)}
 
       ${a.psi ? `<section aria-labelledby="r-measure"><h2 id="r-measure">Measurement</h2>${psiBlock(a, { controls: false })}</section>` : ''}
 
@@ -895,7 +953,7 @@ function sheetHTML(a) {
       <section class="appendix" aria-labelledby="r-receipts">
         <h2 id="r-receipts">Appendix: receipts</h2>
         <p class="small">The evidence, source and method behind both track scores, every category score, every DNS check and every finding in this report.</p>
-        <div class="rcpt-list">${C.allReceipts(a).map((r, i) => receiptHTML({ ...r, title: `A${i + 1}. ${r.title}` }, { titled: true })).join('')}</div>
+        <div class="rcpt-list">${C.allReceipts(a).map((r) => withRechecks(a, r)).map((r, i) => receiptHTML({ ...r, title: `A${i + 1}. ${r.title}` }, { titled: true })).join('')}</div>
       </section>
     </article>`;
 }
@@ -939,17 +997,26 @@ function saveShared() {
   toast('Saved an editable copy in this browser');
 }
 const shareLinkFor = (a) => C.shareLink(a, location.href, store.loadKey());
-async function copyShareLink(a) {
+async function copyShareLink(a0) {
+  const snap = snapshotFor(a0, 'share-link');
+  if (!snap) return;
+  const a = snap.audit;
   let msg;
   try {
     const l = await shareLinkFor(a);
-    if (l.tooLong) msg = `This audit makes a link of ${l.length} characters, which is more than the ${C.SHARE_MAX_URL} that browsers and chat apps reliably carry. No link was copied. Use Export JSON instead: the file holds the same sanitised audit.`;
+    if (!handoffOK(snap)) return;
+    if (l.tooLong) msg = `This audit makes a link of ${l.length} characters, which is more than the ${C.SHARE_MAX_URL} that browsers and chat apps reliably carry. No link was copied. Use Export JSON instead.`;
     else msg = (await copyText(l.url)) ? `Share link copied (${l.length} characters). It opens a read-only copy. Your API key, private notes and traffic and revenue figures are not in it.` : 'Copy was blocked by the browser. No link was copied.';
   } catch { msg = 'A share link could not be made in this browser. Use Export JSON instead.'; }
   toast(msg); status(msg);
 }
-function exportAudit(a) {
-  const blob = new Blob([C.exportJson(a, store.loadKey())], { type: 'application/json' });
+function exportAudit(a0) {
+  const snap = snapshotFor(a0, 'json');
+  if (!snap) return;
+  const a = snap.audit;
+  const json = V.exportSnapshotJson(snap, store.loadKey());
+  if (!handoffOK(snap)) return;
+  const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -958,7 +1025,8 @@ function exportAudit(a) {
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  G.urls.add(url);
+  setTimeout(() => { URL.revokeObjectURL(url); G.urls.delete(url); }, 4000);
   const msg = `Saved ${link.download}. Your API key, private notes and traffic and revenue figures are not in the file.`;
   toast(msg); status(msg);
 }
@@ -1398,6 +1466,7 @@ function viewChecks(a) {
       <div class="sec__head"><h2 id="h-checks">Guided checks</h2><p class="eyebrow">Your judgement · labelled Assessed</p></div>
       <p class="sec__sub">Look at the site yourself and answer each of the ${C.CHECKS.length} checks: Pass, Partly, Fail or Not applicable. The score is the points earned out of the points available for the checks you scored. It feeds the Guided track only. Each Fail or Partly adds an editable finding. Nothing here is measured by a tool.</p>
       <div class="livebar on-dark" id="ckbar" role="status">${checksBar(a)}</div>
+      <div id="histbar">${histBar(a, false)}</div>
       <form id="ckform" class="checks" novalidate>
         ${groups.map((g) => `<div class="checks__group"><h3>${esc(g)}</h3>${C.CHECKS.filter((k) => k.group === g).map((k) => `<fieldset class="check" data-check="${k.id}"><legend>${esc(k.q)}</legend><div class="check__opts">${Object.entries(C.CHECK_ANSWERS).map(([id, an]) => `<label><input type="radio" name="ck-${k.id}" value="${id}"${a.checks[k.id] === id ? ' checked' : ''}><span>${an.label}</span></label>`).join('')}</div><div class="field check__note"><label for="ckn-${k.id}">Note <span class="opt">(optional, shown on the receipt)</span></label><input type="text" id="ckn-${k.id}" data-cknote="${k.id}" maxlength="300" autocomplete="off" value="${esc((a.checkNotes || {})[k.id] || '')}"></div></fieldset>`).join('')}</div>`).join('')}
       </form>
@@ -1408,16 +1477,21 @@ function onCheck(t) {
   const a = currentAudit();
   if (!a) return;
   const next = C.setCheck(a, t.name.slice(3), t.value);
+  histChanges(a, next);
+  HK = null;
   next.edited = true;
   S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
   persist();
   const bar = $('#ckbar');
   if (bar) bar.innerHTML = checksBar(next);
+  refreshHist(next);
   $$('[data-cta]').forEach((el) => { el.href = C.mailtoFor(next); });
 }
 function clearChecks(a) {
   let next = a;
   for (const k of C.CHECKS) next = C.setCheck(next, k.id, null);
+  histChanges(a, next);
+  HK = null;
   next.edited = true;
   S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
   persist();
@@ -1436,7 +1510,9 @@ function render({ focus = true } = {}) {
   const r = route();
   let html;
   let title = 'AuditLoop: client-ready website audits';
+  scopeSync(r.name === 'audit' ? find(r.id) : null);
   if (r.name === 'home') html = viewHome();
+  else if (r.name === 'audience') { html = viewAudience(r.id); title = `${CH.AUDIENCES[r.id].eyebrow} · AuditLoop`; }
   else if (r.name === 'new') { html = viewNew(); title = 'New audit · AuditLoop'; }
   else if (r.name === 'audit') {
     const a = find(r.id);
@@ -1453,7 +1529,11 @@ function render({ focus = true } = {}) {
   document.title = title;
   const a = currentAudit();
   $$('[data-cta]').forEach((el) => { el.href = C.mailtoFor(a); });
-  if (focus && !S.first) {
+  if (S.restoreY != null && !S.first) {
+    // Back / Forward to the home or a sector page: return to where the visitor was.
+    const y = S.restoreY; S.restoreY = null;
+    window.scrollTo(0, y);
+  } else if (focus && !S.first) {
     window.scrollTo(0, 0);
     const h = $('h1', app);
     if (h) h.focus({ preventScroll: true });
@@ -1463,9 +1543,13 @@ function render({ focus = true } = {}) {
   initReveal();
   if (S.pendingFix) { const id = S.pendingFix; S.pendingFix = null; showFix(id); }
   syncMcta(r.name === 'audit' ? find(r.id) : r.name === 'shared' ? currentAudit() : null);
-  if (S.printAfter && r.name === 'audit' && r.tab === 'report') {
-    S.printAfter = false;
-    setTimeout(() => window.print(), 80);
+  syncLock();
+  if (S.scrollTo) { const el = document.getElementById(S.scrollTo); S.scrollTo = null; if (el) { el.scrollIntoView({ block: 'start' }); el.focus({ preventScroll: true }); } }
+  if (S.printAfter) {
+    // Print only the report and revision the request was made for. Anything else is dropped.
+    const pf = S.printFor;
+    S.printAfter = false; S.printFor = null;
+    if (pf && r.name === 'audit' && r.tab === 'report' && pf.reportId === r.id && pf.revision === editRev(r.id)) setTimeout(() => { if (sheetMatches(pf)) window.print(); }, 80);
   }
 }
 
@@ -1482,14 +1566,20 @@ async function copyText(text) {
   return ok;
 }
 async function copySummary(a) {
-  const ok = await copyText(C.summaryText(a));
+  const snap = snapshotFor(a, 'summary');
+  if (!snap) return;
+  const ok = await copyText(C.summaryText(snap.audit));
   const msg = ok ? 'Audit summary copied to the clipboard.' : 'Copy was blocked by the browser. Open the verdict card and copy the text version.';
   toast(msg); status(msg);
 }
 // Native share sheet where the browser has one; otherwise copy the verdict text. Cancelling is not an error.
-async function shareVerdict(a) {
+async function shareVerdict(a0) {
+  const snap = snapshotFor(a0, 'share');
+  if (!snap) return;
+  const a = snap.audit;
   const data = { title: `AuditLoop verdict: ${a.name}`, text: C.verdictText(a) };
   try { const l = await shareLinkFor(a); if (!l.tooLong) data.url = l.url; } catch { /* text only */ }
+  if (!handoffOK(snap)) return;
   if (typeof navigator.share === 'function') {
     try {
       await navigator.share(data);
@@ -1506,6 +1596,15 @@ async function shareVerdict(a) {
 function syncMcta(a) {
   const bar = $('#mcta');
   if (!bar) return;
+  // Sector pages on phones: one WhatsApp link, and only when a number has been approved.
+  const rt = route();
+  const wa = !a && rt.name === 'audience' ? waUrl(CH.AUDIENCES[rt.id].draft) : null;
+  if (wa) {
+    if (bar.dataset.for !== `wa:${rt.id}`) { bar.dataset.for = `wa:${rt.id}`; bar.innerHTML = `<a class="btn btn--accent" data-wa="sticky" href="${esc(wa)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Chat on WhatsApp</a>`; }
+    syncStickyWhatsApp();
+    return;
+  }
+  bar.classList.remove('mcta--wa-visible');
   const key = a ? `a:${a.id}` : 'none';
   const href = C.mailtoFor(a || null);
   if (bar.dataset.for !== key) {
@@ -1515,14 +1614,36 @@ function syncMcta(a) {
       : `<a class="btn btn--accent" data-cta data-act="email" href="${esc(href)}">Email ${C.CTA_EMAIL}</a>`;
   } else $('[data-cta]', bar).href = href;
 }
+function syncStickyWhatsApp() {
+  const bar = $('#mcta');
+  const hero = $('[data-wa="hero"]', app);
+  if (!bar?.dataset.for?.startsWith('wa:') || !hero) return;
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  const top = $('.top')?.getBoundingClientRect().bottom ?? 0;
+  const visible = (el) => { const b = el.getBoundingClientRect(); return b.bottom > top && b.top < height; };
+  bar.classList.toggle('mcta--wa-visible', matchMedia('(max-width: 767px)').matches &&
+    height >= 520 && window.innerHeight - height < 140 && hero.getBoundingClientRect().bottom <= top &&
+    !$('dialog[open]') && !$$('.aud__final, [data-wa="plan"]', app).some(visible));
+}
+window.addEventListener('scroll', syncStickyWhatsApp, { passive: true });
+window.addEventListener('resize', syncStickyWhatsApp);
+window.visualViewport?.addEventListener('resize', syncStickyWhatsApp);
+const stickyDialogObserver = new MutationObserver(syncStickyWhatsApp);
+$$('dialog').forEach((el) => stickyDialogObserver.observe(el, { attributes: true, attributeFilter: ['open'] }));
 function printReport(a) {
   const r = route();
-  if (r.name === 'shared' || (r.name === 'audit' && r.tab === 'report')) { window.print(); return; }
+  const snap = snapshotFor(a, 'print');
+  if (!snap) return;
+  const pf = { reportId: snap.reportId, revision: snap.revision };
+  if (r.name === 'shared' || (r.name === 'audit' && r.tab === 'report')) { if (sheetMatches(pf)) window.print(); return; }
   S.printAfter = true;
+  S.printFor = pf;
   go(`#/audit/${a.id}/report`);
 }
 async function copyVerdict(a) {
-  const text = C.verdictText(a);
+  const snap = snapshotFor(a, 'verdict-text');
+  if (!snap) return;
+  const text = C.verdictText(snap.audit);
   let ok = false;
   try {
     await navigator.clipboard.writeText(text);
@@ -1717,11 +1838,16 @@ async function renderCard(a, scale = 1) {
   ctx.drawImage(big, 0, 0, out.width, out.height);
   return out;
 }
-async function downloadCard(a, { scale = 1 } = {}) {
+async function downloadCard(a0, { scale = 1 } = {}) {
+  const snap = snapshotFor(a0, scale === 2 ? 'png2x' : 'png');
+  if (!snap) return;
+  const a = snap.audit;
   try {
     const cv = await renderCard(a, scale);
     const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
     if (!blob) throw new Error('no blob');
+    // The report may have been switched or edited while the image was being made: drop it if so.
+    if (!handoffOK(snap)) { cv.width = 0; cv.height = 0; return; }
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -1730,7 +1856,8 @@ async function downloadCard(a, { scale = 1 } = {}) {
     document.body.append(link);
     link.click();
     link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    G.urls.add(url);
+    setTimeout(() => { URL.revokeObjectURL(url); G.urls.delete(url); }, 4000);
     toast(`Verdict card downloaded (${cv.width} × ${cv.height} PNG)`);
     const st = $('#card-status'); if (st) st.textContent = `Saved ${link.download} (${cv.width} × ${cv.height} PNG).`;
   } catch {
@@ -1740,8 +1867,13 @@ async function downloadCard(a, { scale = 1 } = {}) {
 async function clearData() {
   const yes = await confirmDialog({ title: 'Clear all saved data?', body: 'This removes your client audits, any unfinished draft and your edits to demos from this browser. It only touches AuditLoop data. This cannot be undone.', ok: 'Clear data' });
   if (!yes) return;
+  if (locked()) { lockedNotice(); return; }
   store.clearAll();
+  W.wv = store22.meta().wv;
+  LOCK.failed = false; LOCK.journal = null;
+  Object.keys(HIST).forEach((k) => delete HIST[k]);
   S.audits = C.mergeDemos([], DEMOS);
+  W.savedAudits = structuredClone(S.audits);
   S.draft = null;
   S.errors = {};
   S.corrupt = false;
@@ -1773,7 +1905,11 @@ function fctx() {
   return {
     get: () => a.findings,
     set: (l) => { a.findings = l; },
-    save: () => { a.updatedAt = Date.now(); a.edited = true; persist(); },
+    save: () => {
+      a.updatedAt = Date.now(); a.edited = true;
+      // Journal first: if the tab dies between here and the save, the edit can be recovered.
+      persist({ journal: a.demo ? null : { reportId: a.id, findings: a.findings, updatedAt: a.updatedAt } });
+    },
     audit: a,
   };
 }
@@ -1788,7 +1924,7 @@ function refreshLive(ctx) {
 function rerenderFed(ctx, focusSel) {
   const fed = $('#fed');
   if (!fed) return;
-  if (ctx.audit) refreshRegister(ctx.audit);
+  if (ctx.audit) { refreshRegister(ctx.audit); refreshHist(ctx.audit); refreshRecheck(ctx.audit); }
   const list = ctx.get();
   fed.innerHTML = list.map((f, i) => fedItem(f, i, list.length)).join('');
   const empty = $('#fed-empty');
@@ -1808,6 +1944,7 @@ function findingAction(action, btn) {
   const ctx = fctx();
   if (!ctx) return;
   const list = ctx.get();
+  if (ctx.audit) { hist(ctx.audit.id).record({ findings: list }); HK = null; if ((action === 'f-up' || action === 'f-down') && !ctx.audit.order0) ctx.audit.order0 = list.map((f) => f.id); }
   if (action === 'f-add') {
     const f = C.sanitizeFinding({});
     ctx.set([...list, f]);
@@ -1852,12 +1989,426 @@ function findingAction(action, btn) {
   }
 }
 
+/* ====================================================================== */
+/* v2.2 additions                                                          */
+/* ====================================================================== */
+
+/* ---------- 01 · every output is made from one validated snapshot ---------- */
+const G = { token: 0, urls: new Set() };
+// Called on every report switch, edit and delete: nothing that was in flight may be handed over.
+function cancelOutputs() {
+  G.token += 1;
+  G.urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch { /* ignore */ } });
+  G.urls.clear();
+}
+const activeRef = () => { const a = currentAudit(); return a ? { reportId: a.id, revision: editRev(a.id), channel: 'direct' } : null; };
+function blockedOutput(v) {
+  const stale = v.errors.every((x) => x.code === 'stale');
+  const msg = stale ? 'Output cancelled: the report on screen changed before it was ready. Nothing was shared or saved.' : `Output blocked: ${v.errors[0].msg} Nothing was shared or saved.`;
+  toast(msg); status(msg);
+  const st = $('#act-status') || $('#card-status');
+  if (st) st.dataset.blocked = stale ? 'stale' : v.errors[0].code;
+  return null;
+}
+function snapshotFor(a, type) {
+  const history = type === 'json' && V.kindOf(a) === 'client'
+    ? { revisions: store22.revisions(a.id), rechecks: store22.rechecks(a.id) }
+    : undefined;
+  const snap = V.makeSnapshot(a, { revision: editRev(a.id), channel: 'direct', type, history });
+  const v = V.validateSnapshot(snap, activeRef());
+  return v.ok ? snap : blockedOutput(v);
+}
+// Checked again at the last moment before anything leaves the page.
+function handoffOK(snap) {
+  const v = V.validateSnapshot(snap, activeRef());
+  if (!v.ok) blockedOutput(v);
+  return v.ok;
+}
+const sheetMatches = (pf) => { const sh = $('#sheet'); const cur = activeRef(); return Boolean(sh && cur && sh.dataset.reportId === pf.reportId && cur.reportId === pf.reportId && cur.revision === pf.revision); };
+
+/* ---------- 07 · write guard, journal, undo and redo ---------- */
+const MUTATING = new Set(['f-add', 'f-up', 'f-down', 'f-del', 'restore-demo', 'delete-audit', 'clear-data', 'ck-clear', 'm-remove', 'd-remove', 'd-go', 'shared-save', 'undo', 'redo', 'order-reset', 'finalise', 'rc-add', 'journal-restore', 'journal-discard', 'm-key-save', 'm-key-clear', 'edit-details', 'm-use-cached', 'm-fallback']);
+const lockbar = document.createElement('div');
+lockbar.id = 'lockbar';
+lockbar.className = 'wrap lockbar no-print';
+app.before(lockbar);
+function lockHTML() {
+  const out = [];
+  if (LOCK.unknown) out.push(`<div class="notice notice--warn" role="alert" data-lock="unknown"><h2>Saved data from a newer AuditLoop: opened read-only</h2><p>The data in this browser was written by schema version ${esc(String(store22.schema()))}; this build understands version ${C.SCHEMA_VERSION}. It is shown as far as it can be read and nothing will be changed, moved or overwritten. Open it with the newer build to edit.</p></div>`);
+  if (LOCK.stale) out.push(`<div class="notice notice--warn" role="alert" data-lock="stale"><h2>Changed in another tab: this tab is now read-only</h2><p>Another AuditLoop tab saved after this one loaded. To avoid overwriting that work, nothing more is saved from here. Review before reloading: reloading discards any unsaved edits in this tab.</p>
+    <details><summary class="btn btn--ghost">Review my changes</summary>${staleChangesHTML()}</details>
+    <div class="btnrow"><button type="button" class="btn btn--ink" data-action="reload-tab">Reload and review</button></div></div>`);
+  if (LOCK.failed && !locked()) out.push('<div class="notice notice--error" role="alert" data-lock="failed"><h2>Not saved</h2><p>The last change did not reach browser storage (it may be full or blocked). Your changes are still on this page. Keep the tab open and retry, or export the report.</p><div class="btnrow"><button type="button" class="btn btn--ink" data-action="save-retry">Retry save</button></div></div>');
+  if (LOCK.journal) {
+    const j = LOCK.journal;
+    const stale = j.wv !== W.wv || LOCK.stale;
+    out.push(`<div class="notice notice--truth" role="alert" data-lock="journal"><h2>An unsaved edit was recovered</h2><p>The last session ended before an edit to “${esc((find(j.reportId) || { name: 'a report' }).name)}” was saved. The saved report has not been changed.</p>
+      ${stale ? `<p>A newer save exists. This edit can be reviewed but cannot overwrite the saved report.</p><details><summary class="btn btn--ghost">Review recovered findings</summary><pre class="rcpt__raw">${esc(JSON.stringify(j.findings, null, 2))}</pre></details>` : ''}
+      <div class="btnrow">${stale ? '' : '<button type="button" class="btn btn--ink" data-action="journal-restore">Restore the edit</button>'}<button type="button" class="btn btn--ghost" data-action="journal-discard">Discard it</button></div></div>`);
+  }
+  return out.join('');
+}
+function staleChangesHTML() {
+  const before = new Map(W.savedAudits.map((a) => [a.id, a]));
+  const after = new Map(S.audits.map((a) => [a.id, a]));
+  const items = [];
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    const old = before.get(id);
+    const now = after.get(id);
+    if (JSON.stringify(old) === JSON.stringify(now)) continue;
+    const title = now?.name || old?.name || 'Untitled audit';
+    const changed = now && Object.fromEntries(Object.entries(now).filter(([k, v]) => !['updatedAt', 'edited'].includes(k) && JSON.stringify(old?.[k]) !== JSON.stringify(v)));
+    items.push(`<h3>${esc(title)}${(now || old).demo ? ' (fictional demo)' : ''}</h3>
+      ${changed ? `<pre class="rcpt__raw">${esc(JSON.stringify(changed, null, 2))}</pre>` : '<p>Removed in this tab but not saved.</p>'}`);
+  }
+  if (C.draftHasContent(S.draft)) items.push(`<h3>Unfinished draft in this tab</h3><pre class="rcpt__raw">${esc(JSON.stringify(S.draft, null, 2))}</pre>`);
+  return `<section aria-label="Read-only local changes">${items.join('') || '<p>There are no unsaved report changes in this tab.</p>'}</section>`;
+}
+let lockSig = '';
+function syncLock() {
+  const html = lockHTML();
+  if (html !== lockSig) { lockSig = html; lockbar.innerHTML = html; }
+  root.classList.toggle('is-readonly', locked());
+  const st = $('#savestatus');
+  if (st) st.textContent = saveText();
+}
+const saveText = () => (LOCK.unknown ? 'Read-only: unknown data version.' : LOCK.stale ? 'Read-only: changed in another tab.' : LOCK.failed ? 'Not saved. Retry above.' : 'Saved in this browser.');
+function lockedNotice() { const m = LOCK.unknown ? 'Read-only: this data is from a newer AuditLoop. Nothing was changed.' : 'Read-only: this report changed in another tab. Reload to review. Nothing was saved.'; toast(m); announce(m); }
+function journalRestore() {
+  const j = LOCK.journal;
+  if (!j || j.wv !== W.wv || j.wv !== store22.meta().wv || !sameJournal(j)) { LOCK.stale = true; syncLock(); return; }
+  const a = j && find(j.reportId);
+  if (!a) return;
+  hist(a.id).record({ findings: a.findings });
+  a.findings = j.findings.map(C.sanitizeFinding);
+  a.updatedAt = Date.now();
+  touch(a.id);
+  if (!persist({ recovered: j })) return;
+  LOCK.journal = null;
+  render();
+  toast('Recovered edit restored');
+}
+window.addEventListener('storage', (e) => {
+  if (e.key !== V.V22_KEYS.meta && e.key !== C.KEYS.audits && e.key !== null) return;
+  if (store22.meta().wv !== W.wv && !LOCK.stale) { LOCK.stale = true; cancelOutputs(); syncLock(); }
+});
+
+const HIST = {};
+let HK = null;
+const pickFields = (a, keys) => Object.fromEntries(keys.map((k) => [k, a[k]]));
+const hist = (id) => (HIST[id] || (HIST[id] = V.createHistory(20, (a, entry) => pickFields(a, Object.keys(entry)))));
+function histChanges(before, after) {
+  const fields = Object.keys(after).filter((k) => !['updatedAt', 'edited'].includes(k) && JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+  if (fields.length) hist(before.id).record(pickFields(before, fields));
+}
+function histBar(a, findings = true) {
+  const h = hist(a.id);
+  const moved = Boolean(a.order0) && !V.sameOrder(a.findings, a.order0);
+  return `<div class="histbar no-print" role="group" aria-label="Edit history">
+    <button type="button" class="btn btn--ghost" data-action="undo"${h.canUndo() ? '' : ' disabled'}>Undo</button>
+    <button type="button" class="btn btn--ghost" data-action="redo"${h.canRedo() ? '' : ' disabled'}>Redo</button>
+    ${findings ? `<button type="button" class="btn btn--ghost" data-action="order-reset"${moved ? '' : ' disabled'}>Restore original order</button>` : ''}
+    <span class="small" id="savestatus" role="status">${saveText()}</span>
+  </div>`;
+}
+function refreshHist(a) { const el = $('#histbar'); if (el && a) el.innerHTML = histBar(a, route().tab === 'findings'); }
+function histFocus(pref) { const el = $(`[data-action="${pref}"]:not([disabled])`) || $('.histbar button:not([disabled])') || $('[data-action="f-add"]'); if (el) el.focus(); }
+function histStep(dir) {
+  const ctx = fctx();
+  if (!ctx || !ctx.audit) return;
+  const h = hist(ctx.audit.id);
+  const next = dir === 'undo' ? h.undo(ctx.audit) : h.redo(ctx.audit);
+  if (!next) return;
+  HK = null;
+  Object.assign(ctx.audit, next);
+  ctx.save();
+  if (route().tab === 'findings') rerenderFed(ctx, null);
+  else render({ focus: false });
+  histFocus(dir);
+  announce(dir === 'undo' ? 'Last change undone.' : 'Change redone.');
+}
+function orderReset() {
+  const ctx = fctx();
+  if (!ctx || !ctx.audit || !ctx.audit.order0) return;
+  hist(ctx.audit.id).record({ findings: ctx.get() });
+  HK = null;
+  ctx.set(V.restoreOrder(ctx.get(), ctx.audit.order0));
+  ctx.save();
+  rerenderFed(ctx, null);
+  histFocus('undo');
+  announce('Original finding order restored.');
+}
+
+/* ---------- 05 · scope request ---------- */
+const SC = { id: null, ids: new Set() };
+function scopeSync(a) {
+  if (!a || SC.id !== a.id) { SC.id = a ? a.id : null; SC.ids = new Set(); return; }
+  const own = new Set(a.findings.map((f) => f.id));
+  [...SC.ids].forEach((id) => { if (!own.has(id)) SC.ids.delete(id); });
+}
+function scopePick(a, f, where = 'fix') {
+  if (a.shared) return '';
+  return `<label class="scopepick no-print"><input type="checkbox" class="ck44" data-scope="${esc(f.id)}" data-scope-in="${where}"${SC.id === a.id && SC.ids.has(f.id) ? ' checked' : ''} aria-label="Include in scope: ${esc(f.title || 'Untitled finding')}"><span>Include in scope</span></label>`;
+}
+function scopeHTML(a) {
+  const s = V.scopeSummary(a, [...SC.ids], { packagesApproved: CH.CONFIG.packageScopeApproved });
+  return `<div class="scope__lead">
+      <p class="eyebrow">Scope request${a.demo ? ' · simulated on a fictional demo' : ''}</p>
+      <h2 id="h-scope">Choose the fixes you want done</h2>
+      <p class="small">Tick “Include in scope” on any fix above. Selecting never changes a score, a rank or the evidence. ${V.SIZE_NOTE}.</p>
+    </div>
+    <dl class="scope__nums" role="status" aria-live="polite">
+      <div><dt>Selected</dt><dd class="num" data-scope-count>${s.count}</dd></div>
+      <div><dt>Effort</dt><dd data-scope-effort>${s.effortText}</dd></div>
+      <div><dt>Result</dt><dd data-scope-state="${s.state}">${esc(s.label)}</dd></div>
+    </dl>
+    <div class="btnrow">${s.count
+    ? `<a class="btn btn--accent" data-scope-send href="${esc(V.scopeMailto(a, [...SC.ids], { packagesApproved: CH.CONFIG.packageScopeApproved }))}">${a.demo ? 'Ask for a review like this' : 'Email this scope request'}</a><button type="button" class="btn btn--ghost" data-action="scope-clear">Clear selection</button>`
+    : '<span class="small" data-scope-empty>Nothing selected yet.</span>'}</div>
+    <p class="small scope__line"><b>${V.SCOPE_LINE}</b> ${a.demo ? 'This is a fictional demo, so its fix titles are never put in your email.' : 'Your email app opens with the selected fixes listed. Nothing is sent until you press send.'}</p>`;
+}
+function refreshScope(a, focus) {
+  const el = $('#scope');
+  if (el && a) el.innerHTML = scopeHTML(a);
+  $$('[data-scope]').forEach((x) => { x.checked = SC.ids.has(x.dataset.scope); });
+  if (focus) { const f = $('[data-scope]'); if (f) f.focus(); }
+}
+function scopeToggle(t) {
+  const a = currentAudit();
+  if (!a || a.shared) return;
+  if (SC.id !== a.id) { SC.id = a.id; SC.ids = new Set(); }
+  if (t.checked) SC.ids.add(t.dataset.scope); else SC.ids.delete(t.dataset.scope);
+  refreshScope(a);
+  const s = V.scopeSummary(a, [...SC.ids], { packagesApproved: CH.CONFIG.packageScopeApproved });
+  announce(`${s.count} selected. ${s.label}.`);
+}
+
+/* ---------- 03 / 04 / 06 · sector pages, contact routes, quote-only packages ---------- */
+const SCROLL = new Map();
+let nextScrollEntry = 0;
+let scrollEntry;
+function readScrollEntry() {
+  const id = history.state?.auditloopScroll;
+  if (SCROLL.has(id)) return id;
+  const next = ++nextScrollEntry;
+  history.replaceState({ ...history.state, auditloopScroll: next }, '');
+  SCROLL.set(next, 0);
+  return next;
+}
+function saveScroll() {
+  if (history.state?.auditloopScroll === scrollEntry) SCROLL.set(scrollEntry, window.scrollY);
+}
+try { history.scrollRestoration = 'manual'; } catch { /* older browsers */ }
+scrollEntry = readScrollEntry();
+window.addEventListener('scroll', saveScroll, { passive: true });
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a[href^="#"]')) saveScroll(); }, true);
+const waUrl = (msg) => CH.whatsappUrl(CH.CONFIG.whatsappNumber, msg);
+const audStatus = (msg) => { const st = $('#aud-status'); if (st) st.textContent = msg; else toast(msg); announce(msg); };
+const waLink = (msg, label, cls, placement) => { const u = waUrl(msg); return u ? `<a class="${cls}" data-wa="${placement}" href="${esc(u)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${label}</a>` : ''; };
+function packagesHTML(aud) {
+  const head = '<div class="sec__head"><h2 id="h-pk">Choose what you need</h2><p class="eyebrow">Quote on request</p></div>';
+  if (!CH.CONFIG.packageScopeApproved) {
+    return `<section class="sec pk" data-packages="no-scope" aria-labelledby="h-pk">${head}<p>${CH.PACKAGE_RULES.noScope}</p><div class="btnrow"><a class="btn btn--ink" data-plan="none" href="${esc(aud ? V.audienceMailto(aud) : C.mailtoFor(null))}">Request a quote</a></div></section>`;
+  }
+  return `<section class="sec pk" data-packages="quote" aria-labelledby="h-pk">${head}
+    <div class="pk__grid">${CH.PACKAGES.map((p) => `<article class="card pk__card${p.note ? ' pk__card--note' : ''} reveal" data-plan-card="${p.id}">
+      ${p.note ? `<p class="pk__note">${p.note}</p>` : ''}
+      <h3>${p.name}</h3>
+      <p class="pk__price" data-price>Quote on request</p>
+      <ul class="pk__list">${p.included.map((x) => `<li>${x}</li>`).join('')}</ul>
+      <p class="small pk__ex"><b>Not included.</b> ${p.excluded}</p>
+      <div class="pk__cta"><a class="btn btn--ink" data-plan="${p.id}" href="${esc(V.planMailto(p))}" aria-label="Request a quote for ${p.name}">Request a quote</a>${waLink(CH.planDraft(aud ? aud.draft : 'Hi, I’d like a website audit.', p.name), 'Ask on WhatsApp', 'btn btn--ghost', 'plan')}</div>
+    </article>`).join('')}</div>
+    <ul class="small pk__rules"><li>${CH.PACKAGE_RULES.all}</li><li>${CH.PACKAGE_RULES.edit}</li><li>${CH.PACKAGE_RULES.noFix}</li><li>${CH.PACKAGE_RULES.written}</li></ul>
+  </section>`;
+}
+function audienceCtas(aud, place) {
+  const demo = find(aud.demoId);
+  const wa = waLink(aud.draft, aud.waLabel, 'btn btn--accent btn--lg', place);
+  return `<div class="btnrow aud__cta">
+    ${wa}
+    <a class="btn ${wa ? 'btn--ink' : 'btn--accent'} btn--lg" data-aud-email="${place}" href="${esc(V.audienceMailto(aud))}">${wa ? 'Email instead' : aud.emailLabel}</a>
+    ${demo && demo.demo ? `<a class="btn btn--ghost btn--lg" data-aud-sample href="#/audit/${esc(demo.id)}">${aud.sample}</a>` : '<button type="button" class="btn btn--ghost btn--lg" data-action="see-samples" data-aud-sample>See the six fictional samples</button>'}
+  </div>`;
+}
+function viewAudience(id) {
+  const aud = CH.AUDIENCES[id];
+  const demo = find(aud.demoId);
+  const first = demo && demo.demo ? C.orderedFixes(demo)[0] : null;
+  const wa = waUrl(aud.draft);
+  return `<div class="wrap aud" data-audience="${id}">
+    <nav class="crumb" aria-label="Breadcrumb"><a href="#/">AuditLoop</a><span aria-hidden="true">/</span><span aria-current="page">${aud.eyebrow}</span></nav>
+    <section class="hero aud__hero">
+      <div>
+        <p class="eyebrow">${aud.eyebrow}</p>
+        <h1 tabindex="-1">${aud.h1}</h1>
+        <p class="hero__lede">${aud.sub}</p>
+        ${audienceCtas(aud, 'hero')}
+        <p class="small aud__proof">${aud.proof} <span data-aud-privacy>${aud.privacy}</span></p>
+        ${wa ? `<details class="aud__wa" data-wa-recovery><summary>WhatsApp not opening?</summary><p class="small">Copy this message and send it from WhatsApp yourself, or email instead. Nothing is sent until you send it.</p><p class="aud__msg" tabindex="0">${esc(aud.draft)}</p><p class="mono" data-wa-number>${esc(CH.cleanNumber(CH.CONFIG.whatsappNumber))}</p><div class="btnrow"><button type="button" class="btn btn--ghost" data-action="copy-wa-msg" data-msg="${esc(aud.draft)}">Copy message</button><button type="button" class="btn btn--ghost" data-action="copy-wa-num">Copy number</button><a class="btn btn--ghost" data-aud-email="fallback" href="${esc(V.audienceMailto(aud))}">Email instead</a></div></details>` : ''}
+        <p class="small aud__copy"><button type="button" class="btn btn--quiet" data-action="copy-email">Copy email address</button> <span id="aud-status" role="status"></span></p>
+      </div>
+      <div class="specimen aud__sample">
+        ${first ? `<div class="specimen__card" data-aud-finding="${esc(demo.id)}">
+          <div class="specimen__top"><span class="small"><b>Fictional example</b> · ${esc(demo.name)}</span>${demoStamp()}</div>
+          <dl class="aud__dl">
+            <div><dt>Observed</dt><dd>${esc(first.finding.title)}</dd></div>
+            <div><dt>Proposed fix</dt><dd>${esc(first.finding.detail)}</dd></div>
+            <div><dt>How to check</dt><dd class="muted">Not recorded in this fictional sample. In a client report every fix carries its own recheck at phone and desktop widths.</dd></div>
+          </dl>
+          <p class="small">The first-ranked fix from the sample report, shown word for word. The business and every figure in it are invented.</p>
+          <a class="rbtn" href="#/audit/${esc(demo.id)}" data-aud-sample>${aud.sample}</a>
+        </div>` : `<div class="specimen__card"><p>No matching sample. Choose from the six fictional samples.</p><button type="button" class="btn btn--ink" data-action="see-samples">See the six fictional samples</button></div>`}
+      </div>
+    </section>
+    <section class="sec" aria-labelledby="h-aud-what">
+      <div class="sec__head"><h2 id="h-aud-what">What I check</h2><p class="eyebrow">One visitor journey</p></div>
+      <p>${aud.positioning}</p>
+      ${aud.addendum ? `<p class="small" data-aud-addendum>${aud.addendum}</p>` : ''}
+    </section>
+    ${packagesHTML(aud)}
+    <section class="sec" aria-labelledby="h-aud-faq">
+      <div class="sec__head"><h2 id="h-aud-faq">Questions</h2><p class="eyebrow">Before you write</p></div>
+      <div class="faq">${[...aud.faq, CH.FAQ_ALL].map(([q, ans]) => `<details class="faq__item"><summary>${q}</summary><p>${ans}</p></details>`).join('')}</div>
+    </section>
+    <section class="sec aud__final" aria-labelledby="h-aud-final">
+      <h2 id="h-aud-final">${aud.final}</h2>
+      ${audienceCtas(aud, 'close')}
+    </section>
+  </div>`;
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest && e.target.closest('[data-wa],[data-aud-email],[data-plan]');
+  if (!el) return;
+  const r = route();
+  // Device-only tally, off unless the owner approves it. It never makes a request and never blocks the link.
+  CH.bumpCount(storage, { channel: 'direct', audience: r.name === 'audience' ? r.id : 'general', placement: el.dataset.wa || el.dataset.audEmail || 'plan', destination: el.dataset.wa ? 'whatsapp' : 'email' });
+});
+
+/* ---------- 08 · how scoring works, revisions and finalising ---------- */
+function methodHTML(a) {
+  const m = V.scoringMethod(a);
+  return `<section class="method" data-method aria-labelledby="r-method">
+    <h2 id="r-method">How scoring works</h2>
+    <ul class="method__calc mono small">${m.lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    <ul class="small">${m.rules.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>
+    <p class="small"><b>Limits.</b> ${m.limits.map(esc).join(' ')}</p>
+    ${a.demo ? '<p class="small"><b>Fictional demo.</b> The arithmetic is real; the inputs are invented.</p>' : ''}
+  </section>`;
+}
+const sigOf = (a) => { const { updatedAt, createdAt, edited, order0, ...rest } = C.sanitizeAudit(JSON.parse(JSON.stringify(a))); return JSON.stringify(rest); };
+function revState(a) {
+  const revs = store22.revisions(a.id);
+  const last = revs[revs.length - 1] || null;
+  const rcs = store22.rechecks(a.id);
+  const final = Boolean(last && sigOf(last.audit) === sigOf(a) && !rcs.some((r) => r.newRevision > last.revision));
+  return { revs, last, final, number: final ? last.revision : revs.length + 1, rechecks: rcs };
+}
+function revisionHTML(a) {
+  const st = revState(a);
+  const issues = st.final ? [] : V.finalizeIssues(a);
+  return `<section class="revbox no-print" aria-labelledby="h-rev">
+    <div class="sec__head"><h2 id="h-rev">Revision</h2><p class="eyebrow" data-rev-state="${st.final ? 'final' : 'draft'}">${st.final ? 'Final' : 'Draft'} · revision ${st.number}</p></div>
+    ${st.final
+    ? `<p class="small">Revision ${st.number} was finalised ${esc(utc(st.last.finalisedAt))} and is frozen. Any edit or recheck starts draft revision ${st.number + 1}; revision ${st.number} stays as it is.</p>`
+    : `${st.last ? `<p class="small">Revision ${st.last.revision} is frozen. This is a new draft: it needs its own check before it can be finalised.</p>` : ''}
+      ${issues.length ? `<div class="notice notice--warn" id="rev-issues"><p><b>This draft cannot be finalised yet.</b></p><ul class="small">${issues.map((x) => `<li>${esc(x)}</li>`).join('')}</ul><p class="small"><a href="#/audit/${esc(a.id)}/findings">Edit findings</a></p></div>`
+    : `<label class="revbox__ack"><input type="checkbox" class="ck44" id="rev-ack"> <span>I have checked the recipient, the findings and the evidence in this revision.</span></label>
+        <div class="btnrow"><button type="button" class="btn btn--ink" data-action="finalise">Finalise revision ${st.number}</button></div>`}`}
+    <p class="small" id="rev-status" role="status"></p>
+    ${st.revs.length ? `<ul class="small revbox__list" data-rev-list>${st.revs.map((r) => `<li data-rev="${r.revision}">Revision ${r.revision} · finalised ${esc(utc(r.finalisedAt))} · Automated ${r.scores.auto ?? 'no score'} · Guided ${r.scores.guided ?? 'no score'} · ${r.audit.findings.length} finding${r.audit.findings.length === 1 ? '' : 's'}</li>`).join('')}</ul>` : ''}
+  </section>`;
+}
+function finalise(a) {
+  const st = revState(a);
+  const say = (m) => { const el = $('#rev-status'); if (el) el.textContent = m; announce(m); };
+  if (st.final) return;
+  if (V.finalizeIssues(a).length) { say('This draft cannot be finalised yet. See the list above.'); return; }
+  const ack = $('#rev-ack');
+  if (!ack || !ack.checked) { say('Tick the acknowledgement first.'); if (ack) ack.focus(); return; }
+  const rev = { ...V.freezeRevision(a, st.number), rechecks: st.rechecks };
+  const res = store22.guardedWrite(W.wv, () => store22.addRevision(a.id, rev) && store22.setRev(a.id, st.number));
+  if (res.stale) { LOCK.stale = true; syncLock(); return; }
+  if (!res.ok) { LOCK.failed = true; syncLock(); say('Not finalised: the revision could not be stored.'); return; }
+  W.wv = res.wv;
+  delete HIST[a.id];
+  touch(a.id);
+  render({ focus: false });
+  const h = $('#h-rev'); if (h) { h.tabIndex = -1; h.focus(); }
+  toast(`Revision ${st.number} finalised and frozen`);
+}
+
+/* ---------- 09 · recheck history ---------- */
+const RC = { findingId: '', w390: '', w1440: '', date: '', reviewer: '', note: '', reason: '', errors: {} };
+const rcWidths = () => ({ 390: RC.w390, 1440: RC.w1440 });
+const rcOutcomeText = () => (RC.w390 || RC.w1440 ? `Outcome if recorded now: ${V.RECHECK_OUTCOMES[V.recheckOutcome(rcWidths())]}. Verified needs a pass at both widths.` : 'Outcome: Not rechecked. Record a result for each width.');
+function withRechecks(a, r) {
+  if (!r || r.kind !== 'finding' || a.demo || a.shared) return r;
+  const list = store22.rechecks(a.id).filter((x) => x.findingId === r.id);
+  if (!list.length) return store22.revisions(a.id).length ? { ...r, rows: [...r.rows, { label: 'Recheck', value: V.RECHECK_OUTCOMES['not-rechecked'] }] } : r;
+  return { ...r, rows: [...r.rows, ...list.map((x) => ({ label: `Recheck ${x.date}`, value: V.recheckText(x) }))] };
+}
+function recheckHTML(a) {
+  const st = revState(a);
+  const e = RC.errors;
+  const err = (k) => (e[k] ? `<p class="err" id="rc-${k}-e">${esc(e[k])}</p>` : '');
+  const inv = (k) => (e[k] ? ` aria-invalid="true" aria-describedby="rc-${k}-e"` : '');
+  const wsel = (k, w) => `<div class="field"><label for="rc-${k}">Result at ${w}px</label><select id="rc-${k}" data-rc="${k}"${inv('widths')}>${opt('', 'Not tested', RC[k])}${opt('pass', 'Pass: the issue is gone', RC[k])}${opt('fail', 'Fail: the issue is still there', RC[k])}</select></div>`;
+  return `<section class="recheck" aria-labelledby="h-rc">
+    <h3 class="fed__h" id="h-rc">Recheck history</h3>
+    <p class="small">A recheck is a new dated record against a finding in a finalised revision. The original finding, its evidence and the scores are never rewritten. “Verified” confirms only this test; it says nothing about enquiries or sales.</p>
+    ${!st.revs.length ? `<p class="tier__empty" data-rc-gate>Nothing to recheck yet. Finalise revision 1 on the <a href="#/audit/${esc(a.id)}/report">Report tab</a> first.</p>` : `
+    <div class="recheck__form no-print" id="rcform">
+      <div class="fed__grid">
+        <div class="field"><label for="rc-findingId">Finding rechecked</label><select id="rc-findingId" data-rc="findingId"${inv('findingId')}>${opt('', 'Choose a finding', RC.findingId)}${a.findings.map((f) => opt(f.id, f.title || 'Untitled finding', RC.findingId)).join('')}</select>${err('findingId')}</div>
+        <div class="field"><label for="rc-date">Date of recheck</label><input type="date" id="rc-date" data-rc="date" value="${esc(RC.date || C.today())}"${inv('date')}>${err('date')}</div>
+      </div>
+      <div class="fed__grid">${wsel('w390', 390)}${wsel('w1440', 1440)}</div>
+      ${err('widths')}
+      <p class="small" id="rc-outcome" role="status">${rcOutcomeText()}</p>
+      <div class="field"><label for="rc-note">What was observed <span class="opt">(10 to 360 characters)</span></label><textarea id="rc-note" data-rc="note" rows="2" maxlength="360"${inv('note')}>${esc(RC.note)}</textarea>${err('note')}</div>
+      <div class="fed__grid">
+        <div class="field"><label for="rc-reason">Reason, if it could not be verified at both widths</label><input type="text" id="rc-reason" data-rc="reason" maxlength="200" value="${esc(RC.reason)}"${inv('reason')}>${err('reason')}</div>
+        <div class="field"><label for="rc-reviewer">Reviewer <span class="opt">(optional)</span></label><input type="text" id="rc-reviewer" data-rc="reviewer" maxlength="80" value="${esc(RC.reviewer)}" autocomplete="off"></div>
+      </div>
+      <button type="button" class="btn btn--ink" data-action="rc-add">Record recheck</button>
+      <p class="small" id="rc-status" role="status"></p>
+    </div>`}
+    ${st.rechecks.length ? `<ol class="recheck__list" data-rc-list>${st.rechecks.map((r) => `<li data-rc-item="${esc(r.id)}" data-outcome="${r.outcome}"><b>${V.RECHECK_OUTCOMES[r.outcome]}</b> · ${esc(r.findingTitle || 'Untitled finding')}<br><span class="small">${esc(V.recheckText(r))}</span></li>`).join('')}</ol>` : (st.revs.length ? '<p class="small" data-rc-none>Not rechecked.</p>' : '')}
+  </section>`;
+}
+function refreshRecheck(a, focusSel) {
+  const el = $('#recheck');
+  if (!el || !a || a.demo) return;
+  el.innerHTML = recheckHTML(a);
+  if (focusSel) { const f = $(focusSel); if (f) f.focus(); }
+}
+function recheckAdd(a) {
+  const st = revState(a);
+  if (a.demo || !st.revs.length) return;
+  const input = { findingId: RC.findingId, widths: rcWidths(), date: RC.date || C.today(), reviewer: RC.reviewer, note: RC.note, reason: RC.reason };
+  RC.errors = V.validateRecheck(input, a);
+  const bad = Object.keys(RC.errors)[0];
+  if (bad) { refreshRecheck(a, `#rc-${bad === 'widths' ? 'w390' : bad}`); const s = $('#rc-status'); if (s) s.textContent = 'Not recorded. Fix the marked fields.'; return; }
+  const rc = V.makeRecheck(input, a, { sourceRevision: st.last.revision, newRevision: st.last.revision + 1 });
+  const res = store22.guardedWrite(W.wv, () => store22.addRecheck(a.id, rc));
+  if (res.stale) { LOCK.stale = true; syncLock(); return; }
+  if (!res.ok) { LOCK.failed = true; syncLock(); return; }
+  W.wv = res.wv;
+  touch(a.id);
+  Object.assign(RC, { findingId: '', w390: '', w1440: '', note: '', reason: '', errors: {} });
+  refreshRecheck(a, '#rc-findingId');
+  const s = $('#rc-status'); if (s) s.textContent = `Recorded: ${V.RECHECK_OUTCOMES[rc.outcome]}. Draft revision ${rc.newRevision} now carries this recheck.`;
+  toast(`Recheck recorded: ${V.RECHECK_OUTCOMES[rc.outcome]}`);
+}
+
 /* ---------- events ---------- */
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const action = el.dataset.action;
   const a = currentAudit();
+  if (locked() && MUTATING.has(action)) { e.preventDefault(); lockedNotice(); return; }
   switch (action) {
     case 'skip': e.preventDefault(); $('#main').focus(); break;
     case 'palette': openPalette(); break;
@@ -1878,12 +2429,25 @@ document.addEventListener('click', (e) => {
     case 'reg-edit': { e.preventDefault(); const t = $(`#ff-${CSS.escape(el.dataset.id)}-title`); if (t) { t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true }); } break; }
     case 'goto-fix': gotoFix(el.dataset.id); break;
     case 'card-copy': if (a) copyVerdict(a); break;
+    case 'scope-clear': SC.ids = new Set(); refreshScope(a, true); break;
+    case 'see-samples': S.scrollTo = 'h-demos'; go('#/'); break;
+    case 'copy-email': copyText(C.CTA_EMAIL).then((ok) => audStatus(ok ? `Copied ${C.CTA_EMAIL}.` : `Copy was blocked. The address is ${C.CTA_EMAIL}.`)); break;
+    case 'copy-wa-msg': copyText(el.dataset.msg).then((ok) => { CH.bumpCount(storage, { kind: 'copy_message', channel: 'direct', audience: route().id, placement: 'fallback', destination: 'whatsapp' }); audStatus(ok ? 'Message copied.' : 'Select and copy this message.'); }); break;
+    case 'copy-wa-num': copyText(CH.cleanNumber(CH.CONFIG.whatsappNumber)).then((ok) => audStatus(ok ? 'Number copied.' : 'Copy was blocked. Select the number above.')); break;
+    case 'undo': case 'redo': histStep(action); break;
+    case 'order-reset': orderReset(); break;
+    case 'finalise': if (a) finalise(a); break;
+    case 'rc-add': if (a) recheckAdd(a); break;
+    case 'save-retry': if (persist()) toast('Saved. Your changes are stored in this browser.'); break;
+    case 'reload-tab': location.reload(); break;
+    case 'journal-restore': journalRestore(); break;
+    case 'journal-discard': if (sameJournal(LOCK.journal)) store22.journal.clear(); LOCK.journal = null; syncLock(); toast('Recovered edit discarded'); break;
     case 'edit-details': e.preventDefault(); if (a) startEdit(a); break;
     case 'delete-audit':
       if (a) confirmDialog({ title: `Delete “${a.name}”?`, body: 'This removes the audit from this browser. This cannot be undone.', ok: 'Delete audit' }).then((yes) => {
         if (!yes) return;
         S.audits = S.audits.filter((x) => x.id !== a.id);
-        persist();
+        if (persist()) store22.forget(a.id);
         go('#/');
         toast('Audit deleted');
       });
@@ -1892,6 +2456,7 @@ document.addEventListener('click', (e) => {
       if (a && a.demo) {
         const orig = DEMOS.find((d) => d.id === a.id);
         S.audits = S.audits.map((x) => (x.id === a.id ? C.sanitizeAudit({ ...orig, demo: true, edited: false }) : x));
+        SC.ids = new Set(); hist(a.id).clear();
         persist();
         render();
         toast('Demo restored');
@@ -1936,6 +2501,10 @@ document.addEventListener('click', (e) => {
 
 function onEdit(e) {
   const t = e.target;
+  if (t.dataset.scope) { if (e.type === 'change') scopeToggle(t); return; }
+  if (t.dataset.rc) { RC[t.dataset.rc] = t.value; const o = $('#rc-outcome'); if (o) o.textContent = rcOutcomeText(); return; }
+  if (t.id === 'rev-ack') return;
+  if (locked() && (t.dataset.ff || t.dataset.regStatus || t.dataset.cknote || t.dataset.draft || (t.name && t.name.startsWith('ck-')))) { lockedNotice(); return; }
   if (t.id === 'm-url') { M.url = t.value; return; }
   if (t.name === 'm-strategy') { if (t.checked) M.strategy = t.value; return; }
   if (t.id === 'm-file') { if (e.type === 'change' && t.files && t.files[0]) { const f = t.files[0]; t.value = ''; mImport(f); } return; }
@@ -1947,6 +2516,7 @@ function onEdit(e) {
     const ctx = fctx();
     const f = ctx && ctx.get().find((x) => x.id === t.dataset.regStatus);
     if (!f) return;
+    if (ctx.audit && f.status !== t.value) { hist(ctx.audit.id).record({ findings: ctx.get() }); HK = null; refreshHist(ctx.audit); }
     f.status = t.value;
     ctx.save();
     const inEd = $(`#ff-${CSS.escape(f.id)}-status`);
@@ -1959,6 +2529,11 @@ function onEdit(e) {
     const a = currentAudit();
     if (!a || a.shared) return;
     const next = C.setCheckNote(a, t.dataset.cknote, t.value);
+    if (HK !== `check:${t.dataset.cknote}`) {
+      histChanges(a, next);
+      HK = `check:${t.dataset.cknote}`;
+      refreshHist(a);
+    }
     next.edited = true;
     S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
     persist();
@@ -1978,6 +2553,7 @@ function onEdit(e) {
     const f = ctx.get().find((x) => x.id === li.dataset.fid);
     if (!f) return;
     const k = t.dataset.ff;
+    if (ctx.audit && HK !== `${f.id}:${k}`) { hist(ctx.audit.id).record({ findings: ctx.get() }); HK = `${f.id}:${k}`; refreshHist(ctx.audit); }
     f[k] = k === 'impact' || k === 'effort' ? Number(t.value) : t.value;
     ctx.save();
     clearFieldError(t, `finding:${f.id}:${k}`);
@@ -2014,6 +2590,12 @@ document.addEventListener('submit', (e) => {
   if (e.target.id === 'mform' || e.target.id === 'ckform') { e.preventDefault(); if (e.target.id === 'mform') { const r = $('input[name="m-strategy"]:checked'); if (r) M.strategy = r.value; measure(); } }
 });
 document.addEventListener('keydown', (e) => {
+  // Inside a text control the browser's own undo wins.
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'z' && !e.target.closest('input, textarea, select, [contenteditable]') && $('#histbar') && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    if (locked()) lockedNotice(); else histStep(e.shiftKey ? 'redo' : 'undo');
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     if (pal.open) pal.close();
@@ -2021,6 +2603,16 @@ document.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('hashchange', () => {
+  cancelOutputs();
+  const traversal = SCROLL.has(history.state?.auditloopScroll);
+  scrollEntry = readScrollEntry();
+  HK = null;
+  { const rr = route(); Object.keys(HIST).forEach((k) => { if (rr.name !== 'audit' || rr.id !== k) delete HIST[k]; }); }
+  {
+    // Back / Forward to the home or a sector page returns to where the visitor was.
+    const r = route(); const y = SCROLL.get(scrollEntry);
+    if (traversal && (r.name === 'audience' || r.name === 'home') && y != null) S.restoreY = y;
+  }
   if (M.ctl) { M.reason = 'left'; const c = M.ctl; mStop(); c.abort(); }
   if (M.status !== 'error' || M.auditId !== (mScope() ? mScope().id : null)) { M.status = 'idle'; M.error = null; }
   if (drawer.open) { drawerOpener = null; drawer.close(); }
@@ -2038,5 +2630,14 @@ window.addEventListener('pagehide', () => { if (S.draft) store.saveDraft(S.draft
 if (motionOK()) root.classList.add('js-motion');
 if (/Mac|iPhone|iPad/.test(navigator.platform || '')) $$('.kbtn kbd').forEach((k) => { k.textContent = '⌘K'; });
 else $$('.kbtn kbd').forEach((k) => { k.textContent = 'Ctrl K'; });
+{
+  const j = LOCK.unknown ? null : store22.journal.read();
+  if (j) {
+    const ja = find(j.reportId);
+    const norm = (l) => JSON.stringify(l.map(C.sanitizeFinding));
+    if (ja && !ja.demo && norm(ja.findings) !== norm(j.findings)) LOCK.journal = j;
+    else store22.journal.clear();
+  }
+}
 window.__auditloopReady = true;
 render();

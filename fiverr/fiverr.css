@@ -1,0 +1,7 @@
+/* Fiverr variant only. No contact routes, prices or currencies appear in this build. */
+.fv { padding-block: 32px 64px; display: grid; gap: 32px; }
+.fv__hero { display: grid; gap: 12px; max-width: 72ch; }
+.fv__msg { border: 1px dashed var(--line-strong); border-radius: 8px; padding: 12px; user-select: all; max-width: 72ch; }
+.fv__samples { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.fv__samples li { border: 1.5px dotted var(--demo, #8a5a00); border-radius: 8px; padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: baseline; overflow-wrap: anywhere; }
+.fv .btn { min-height: 48px; }
