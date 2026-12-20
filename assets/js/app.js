@@ -994,7 +994,7 @@ async function copyShareLink(a0) {
   try {
     const l = await shareLinkFor(a);
     if (!handoffOK(snap)) return;
-    if (l.tooLong) msg = `This audit makes a link of ${l.length} characters, which is more than the ${C.SHARE_MAX_URL} that browsers and chat apps reliably carry. No link was copied. Use Export JSON instead: the file holds the same sanitised audit.`;
+    if (l.tooLong) msg = `This audit makes a link of ${l.length} characters, which is more than the ${C.SHARE_MAX_URL} that browsers and chat apps reliably carry. No link was copied. Use Export JSON instead.`;
     else msg = (await copyText(l.url)) ? `Share link copied (${l.length} characters). It opens a read-only copy. Your API key, private notes and traffic and revenue figures are not in it.` : 'Copy was blocked by the browser. No link was copied.';
   } catch { msg = 'A share link could not be made in this browser. Use Export JSON instead.'; }
   toast(msg); status(msg);
@@ -1003,7 +1003,9 @@ function exportAudit(a0) {
   const snap = snapshotFor(a0, 'json');
   if (!snap) return;
   const a = snap.audit;
-  const blob = new Blob([C.exportJson(a, store.loadKey())], { type: 'application/json' });
+  const json = V.exportSnapshotJson(snap, store.loadKey());
+  if (!handoffOK(snap)) return;
+  const blob = new Blob([json], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -1975,7 +1977,10 @@ function blockedOutput(v) {
   return null;
 }
 function snapshotFor(a, type) {
-  const snap = V.makeSnapshot(a, { revision: editRev(a.id), channel: 'direct', type });
+  const history = type === 'json' && V.kindOf(a) === 'client'
+    ? { revisions: store22.revisions(a.id), rechecks: store22.rechecks(a.id) }
+    : undefined;
+  const snap = V.makeSnapshot(a, { revision: editRev(a.id), channel: 'direct', type, history });
   const v = V.validateSnapshot(snap, activeRef());
   return v.ok ? snap : blockedOutput(v);
 }

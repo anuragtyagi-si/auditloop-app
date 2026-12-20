@@ -22,6 +22,11 @@ const INJECT = `(() => {
   CanvasRenderingContext2D.prototype.fillText = function (text) { t.texts.push(String(text)); return ft.apply(this, arguments); };
   const tb = HTMLCanvasElement.prototype.toBlob;
   HTMLCanvasElement.prototype.toBlob = function (cb, type) { t.blobs.push({ w: this.width, h: this.height }); return tb.call(this, cb, type); };
+  const createURL = URL.createObjectURL;
+  URL.createObjectURL = (blob) => {
+    if (blob.type === 'application/json') blob.text().then((s) => { t.json = JSON.parse(s); });
+    return createURL.call(URL, blob);
+  };
   document.addEventListener('click', (e) => {
     const a = e.target && e.target.closest ? e.target.closest('a') : null;
     if (!a) return;
@@ -268,6 +273,12 @@ for (const width of WIDTHS) {
   await open('#/audit/c-beta/report');
   check('09 recheck: a recheck starts draft revision 2; revision 1 stays listed', (await ev("document.querySelector('[data-rev-state]').dataset.revState")) === 'draft' && /revision 2/i.test(await txt('[data-rev-state]')) && await ev("document.querySelectorAll('[data-rev-list] li').length === 1"), await txt('[data-rev-state]'));
   check('09 recheck: the report appendix receipt for the finding carries the recheck', /Recheck \d{4}-\d\d-\d\d/.test(await txt('#sheet')) && /Verified on/.test(await txt('#sheet')), (await txt('.appendix')).slice(0, 300));
+  await page.click('[data-action="export-json"]');
+  await page.waitFor('!!__t.json && __t.dl.some((name) => name.endsWith(".json"))');
+  const exported = await ev('__t.json');
+  check('09 JSON download: contains the finalised revision and all three rechecks for B', exported.audit.name === B.name &&
+    exported.revisions?.[0]?.revision === 1 && exported.revisions[0].audit.name === B.name &&
+    exported.rechecks?.map((r) => r.outcome).join(',') === 'unable,verified,still-present');
 
   /* ---------- 01 output guard ---------- */
   await seed();

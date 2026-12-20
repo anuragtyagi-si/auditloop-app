@@ -314,6 +314,27 @@ test('08 freezeRevision: frozen copy with scores as calculated then; later edits
 });
 
 /* ---------- 09 recheck ---------- */
+test('09 JSON history comes from the frozen client snapshot and keeps the export privacy boundary', () => {
+  const key = 'synthetic-test-secret';
+  const a = client('alpha', [F('a1', 2, { privateNote: 'private annotation' })]);
+  const b = client('beta', [F('b1')]);
+  const rev = V.freezeRevision(a, 1);
+  const recheck = V.makeRecheck({ findingId: 'a1', widths: { 390: 'pass' }, date: '2026-12-21', note: `Observed ${key}` }, a, { sourceRevision: 1, newRevision: 2 });
+  const history = { revisions: [rev, V.freezeRevision(b, 1), { ...rev, recipient: b.name }], rechecks: [recheck, { ...recheck, reportId: b.id }, { ...recheck, findingId: 'not-ours' }] };
+  a.findings = [];
+  const snap = V.makeSnapshot(a, { revision: 2, type: 'json', history });
+  history.rechecks.length = 0;
+  const json = V.exportSnapshotJson(snap, key);
+  const out = JSON.parse(json);
+  assert.equal(out.audit.findings.length, 0);
+  assert.equal(out.revisions.length, 1);
+  assert.equal(out.revisions[0].audit.findings[0].title, 'Fix a1');
+  assert.deepEqual(out.rechecks.map((r) => [r.findingId, r.note, r.outcome]), [['a1', 'Observed [key hidden]', 'unable']]);
+  assert.doesNotMatch(json, /private annotation|privateNote|synthetic-test-secret|beta/);
+  assert.equal(V.makeSnapshot(DEMOS[0], { revision: 1, type: 'json', history }).history, undefined);
+  assert.equal(V.makeSnapshot(a, { revision: 2, type: 'share-link', history }).history, undefined);
+});
+
 test('09 recheck: the outcome is derived; a partial recheck can never be Verified', () => {
   assert.equal(V.recheckOutcome({ 390: 'pass', 1440: 'pass' }), 'verified');
   assert.equal(V.recheckOutcome({ 390: 'pass' }), 'unable'); assert.equal(V.recheckOutcome({ 390: 'pass', 1440: 'untested' }), 'unable');

@@ -23,7 +23,7 @@ export const kindOf = (audit) => (audit && audit.shared ? 'shared' : audit && au
 
 // One immutable, self-describing copy of a report at one revision. Every output is generated from
 // this object and from nothing else: receipts, findings, recipient, mode and channel travel together.
-export function makeSnapshot(audit, { revision, channel = 'direct', type = '' } = {}) {
+export function makeSnapshot(audit, { revision, channel = 'direct', type = '', history } = {}) {
   const copy = C.sanitizeAudit(clone(audit));
   const reportId = copy.id;
   const receipts = C.allReceipts(copy).map((r) => ({ ...r, reportId }));
@@ -34,8 +34,34 @@ export function makeSnapshot(audit, { revision, channel = 'direct', type = '' } 
     audit: copy,
     findings: copy.findings.map((f) => ({ id: f.id, reportId })),
     receipts,
+    ...(type === 'json' && kindOf(copy) === 'client' && history ? { history: clone(history) } : {}),
     createdAt: Date.now(),
   });
+}
+
+export function exportSnapshotJson(snap, secret = '') {
+  const base = C.exportJson(snap.audit, secret);
+  if (!snap.history || snap.kind !== 'client') return base;
+  const revisions = snap.history.revisions.filter((r) => r?.reportId === snap.reportId &&
+    r.audit?.id === snap.reportId && r.kind === 'client' && kindOf(r.audit) === 'client' &&
+    r.audit.name === r.recipient && Number.isInteger(r.revision) && r.revision > 0);
+  const known = new Set([...snap.audit.findings, ...revisions.flatMap((r) => r.audit.findings || [])].map((f) => f.id));
+  const clean = (s) => C.redactKey(str(s), secret);
+  return JSON.stringify({
+    ...JSON.parse(base),
+    revisions: revisions.map((r) => ({
+      revision: r.revision, finalisedAt: clean(r.finalisedAt), audit: C.shareState(r.audit, secret),
+    })),
+    rechecks: snap.history.rechecks.filter((r) => r?.reportId === snap.reportId && known.has(r.findingId)).map((r) => {
+      const widths = Object.fromEntries(RECHECK_WIDTHS.map((w) => [w, ['pass', 'fail'].includes(r.widths?.[w]) ? r.widths[w] : 'untested']));
+      return {
+        id: clean(r.id), findingId: clean(r.findingId), findingTitle: clean(r.findingTitle),
+        sourceRevision: Number(r.sourceRevision), newRevision: Number(r.newRevision),
+        widths, outcome: recheckOutcome(widths), date: clean(r.date),
+        reviewer: clean(r.reviewer), note: clean(r.note), reason: clean(r.reason),
+      };
+    }),
+  }, null, 2);
 }
 
 // Checks a snapshot on its own (complete, self-consistent) and, when `active` is given, against the
