@@ -525,6 +525,10 @@ html.js-motion .drawer[open] { animation: sheet-up var(--dur-base) var(--ease); 
 .mcta .btn { flex: 1 1 auto; min-height: 48px; padding-inline: 10px; }
 .mcta .btn--ghost, .mcta .btn--ink { flex: 0 0 auto; }
 .mcta .btn--accent { flex: 1 1 0; min-width: 0; }
+.mcta[data-for^="wa:"]:not(.mcta--wa-visible) { display: none; }
+@media (min-width: 720px) and (max-width: 767px) {
+  .mcta.mcta--wa-visible { display: flex; }
+}
 
 /* ---------- responsive ---------- */
 .fix__title { font: 700 var(--t-md)/1.25 var(--sans); letter-spacing: -0.012em; overflow-wrap: anywhere; }

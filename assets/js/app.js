@@ -1584,8 +1584,10 @@ function syncMcta(a) {
   const wa = !a && rt.name === 'audience' ? waUrl(CH.AUDIENCES[rt.id].draft) : null;
   if (wa) {
     if (bar.dataset.for !== `wa:${rt.id}`) { bar.dataset.for = `wa:${rt.id}`; bar.innerHTML = `<a class="btn btn--accent" data-wa="sticky" href="${esc(wa)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Chat on WhatsApp</a>`; }
+    syncStickyWhatsApp();
     return;
   }
+  bar.classList.remove('mcta--wa-visible');
   const key = a ? `a:${a.id}` : 'none';
   const href = C.mailtoFor(a || null);
   if (bar.dataset.for !== key) {
@@ -1595,6 +1597,22 @@ function syncMcta(a) {
       : `<a class="btn btn--accent" data-cta data-act="email" href="${esc(href)}">Email ${C.CTA_EMAIL}</a>`;
   } else $('[data-cta]', bar).href = href;
 }
+function syncStickyWhatsApp() {
+  const bar = $('#mcta');
+  const hero = $('[data-wa="hero"]', app);
+  if (!bar?.dataset.for?.startsWith('wa:') || !hero) return;
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  const top = $('.top')?.getBoundingClientRect().bottom ?? 0;
+  const visible = (el) => { const b = el.getBoundingClientRect(); return b.bottom > top && b.top < height; };
+  bar.classList.toggle('mcta--wa-visible', matchMedia('(max-width: 767px)').matches &&
+    height >= 520 && window.innerHeight - height < 140 && hero.getBoundingClientRect().bottom <= top &&
+    !$('dialog[open]') && !$$('.aud__final, [data-wa="plan"]', app).some(visible));
+}
+window.addEventListener('scroll', syncStickyWhatsApp, { passive: true });
+window.addEventListener('resize', syncStickyWhatsApp);
+window.visualViewport?.addEventListener('resize', syncStickyWhatsApp);
+const stickyDialogObserver = new MutationObserver(syncStickyWhatsApp);
+$$('dialog').forEach((el) => stickyDialogObserver.observe(el, { attributes: true, attributeFilter: ['open'] }));
 function printReport(a) {
   const r = route();
   const snap = snapshotFor(a, 'print');

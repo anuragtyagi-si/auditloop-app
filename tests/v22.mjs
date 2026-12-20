@@ -1,6 +1,6 @@
 // v2.2 browser checks (diff items 01-10) at 1920, 390 and 320 px. No network is mocked because none is used.
 // Run: node tests/v22.mjs   (writes tests/v22-results.json and screenshots/{width}-v22-*.png)
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { launch } from './cdp.mjs';
 import { startServer } from './serve.mjs';
@@ -386,6 +386,47 @@ for (const width of WIDTHS) {
   await overflow('Fiverr variant'); await shot('fiverr');
   const freq = page.requests.filter((u) => /fiverr\/|assets\//.test(u) && u.includes(`${URL0}`)).map((u) => u.replace(URL0, ''));
   check('02 Fiverr: the page loads no direct-build script (app, core, channel, v22)', !page.requests.slice(-12).some((u) => /assets\/js\/(app|core|channel|v22|journey)\.js/.test(u)), freq.slice(-8));
+
+  /* ---------- 04 gated WhatsApp UI ---------- */
+  const number = '12025550123';
+  const channelScript = readFileSync(`${ROOT}assets/js/channel.js`, 'utf8').replace("whatsappNumber: ''", `whatsappNumber: '${number}'`);
+  await page.send('Network.setCacheDisabled', { cacheDisabled: true });
+  page.on((msg) => {
+    if (msg.method !== 'Fetch.requestPaused') return;
+    void page.send('Fetch.fulfillRequest', {
+      requestId: msg.params.requestId, responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'text/javascript; charset=utf-8' }],
+      body: Buffer.from(channelScript).toString('base64'),
+    });
+  });
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: `${URL0}assets/js/channel.js` }] });
+  await page.goto(`${URL0}#/clinics`);
+  await page.waitFor('!!document.querySelector(\'[data-audience="clinics"]\')');
+  const draft = await txt('[data-wa-recovery] .aud__msg');
+  check('04 configured: hero, plans and close link to the synthetic number with audience drafts and no referrer', draft.length > 40 && await ev(`(() => {
+    const links = [...document.querySelectorAll('#app [data-wa]')];
+    return links.length === 5 && links.every((a) => {
+      const u = new URL(a.href);
+      return u.origin === 'https://wa.me' && u.pathname === '/${number}' && a.referrerPolicy === 'no-referrer' &&
+        (a.dataset.wa === 'plan' ? u.searchParams.get('text').startsWith(${JSON.stringify(draft)} + ' I’m interested in ') : u.searchParams.get('text') === ${JSON.stringify(draft)});
+    });
+  })()`));
+  await page.click('[data-wa-recovery] summary');
+  await page.click('[data-action="copy-wa-msg"]'); await page.waitFor("document.querySelector('#aud-status').textContent === 'Message copied.'");
+  check('04 configured: recovery copies the draft', (await clip()) === draft);
+  await page.click('[data-action="copy-wa-num"]'); await page.waitFor("document.querySelector('#aud-status').textContent === 'Number copied.'");
+  check('04 configured: recovery copies the number and retains the exact email destination', (await clip()) === number &&
+    await ev("new URL(document.querySelector('[data-aud-email=fallback]').href).pathname === 'work@anuragtyagi.tech'"));
+  await page.click('[data-wa=hero]');
+  check('04 configured: activation builds the destination without sending anything', await ev(`__t.opened.at(-1)?.startsWith('https://wa.me/${number}?text=')`));
+  await ev('window.scrollTo(0, 0)'); await page.settle();
+  check('04 configured: sticky WhatsApp is hidden at the top', await ev("getComputedStyle(document.querySelector('#mcta')).display === 'none'"));
+  await ev("document.querySelector('.aud__sample').scrollIntoView({ block: 'start' })"); await page.settle();
+  check('04 configured: sticky WhatsApp activates only after the hero on phones', await ev(`(getComputedStyle(document.querySelector('#mcta')).display !== 'none') === ${mobile}`));
+  await ev("document.querySelector('.aud__final').scrollIntoView({ block: 'end' })"); await page.settle();
+  check('04 configured: sticky WhatsApp hides when the closing action is visible', await ev("getComputedStyle(document.querySelector('#mcta')).display === 'none'"));
+  await open('#/audit/demo-lumen');
+  check('04 configured: contact counter is off and no sticky WhatsApp leaks into reports', await ev("localStorage.getItem('auditloop_counts') === null && !document.querySelector('#mcta [data-wa]')"));
 
   const ext = page.requests.filter((u) => !u.startsWith(URL0) && !u.startsWith('data:') && !u.startsWith('blob:'));
   check('zero console errors', page.consoleErrors.length === 0, page.consoleErrors.slice(0, 3));
