@@ -53,3 +53,5 @@ h1, h2, h3, h4, .eyebrow, .tier__head, .sec__head, .rcpt__title { break-after: a
 .register__scroll { overflow: visible !important; border: 0; }
 .regtable { min-width: 0 !important; font-size: 8.5pt; }
 .shared { border: 1px dashed #111; }
+.method { break-inside: avoid; font-size: 9pt; }
+#lockbar { display: none !important; }

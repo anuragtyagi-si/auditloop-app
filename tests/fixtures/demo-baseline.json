@@ -1,0 +1,140 @@
+[
+ {
+  "id": "demo-fernbrook",
+  "name": "Fernbrook Outfitters",
+  "industry": "Outdoor gear e-commerce",
+  "auto": 41,
+  "guided": 79,
+  "cats": [
+   61,
+   41,
+   92,
+   85,
+   null,
+   97
+  ],
+  "order": [
+   "fb1",
+   "fb3",
+   "fb2",
+   "fb5",
+   "fb4",
+   "fb6"
+  ],
+  "first": "Checkout forces account creation"
+ },
+ {
+  "id": "demo-lumen",
+  "name": "Lumen Dental Studio",
+  "industry": "Local dental clinic",
+  "auto": 78,
+  "guided": 86,
+  "cats": [
+   77,
+   78,
+   92,
+   92,
+   null,
+   92
+  ],
+  "order": [
+   "ld1",
+   "ld2",
+   "ld3",
+   "ld4",
+   "ld5"
+  ],
+  "first": "Booking form asks for 14 fields"
+ },
+ {
+  "id": "demo-tallyhand",
+  "name": "Tallyhand",
+  "industry": "B2B SaaS, invoicing",
+  "auto": 89,
+  "guided": 91,
+  "cats": [
+   84,
+   88,
+   97,
+   91,
+   null,
+   97
+  ],
+  "order": [
+   "th1",
+   "th2",
+   "th3",
+   "th4"
+  ],
+  "first": "Pricing page hides the monthly price"
+ },
+ {
+  "id": "demo-casamiro",
+  "name": "Casa Miro Boutique Hotel",
+  "industry": "Boutique hotel",
+  "auto": 29,
+  "guided": 77,
+  "cats": [
+   61,
+   29,
+   92,
+   85,
+   null,
+   85
+  ],
+  "order": [
+   "cm1",
+   "cm2",
+   "cm3",
+   "cm6",
+   "cm4",
+   "cm5"
+  ],
+  "first": "Booking engine opens on a different domain"
+ },
+ {
+  "id": "demo-northpier",
+  "name": "Northpier Coffee Roasters",
+  "industry": "Coffee subscription",
+  "auto": 92,
+  "guided": 93,
+  "cats": [
+   94,
+   93,
+   90,
+   92,
+   null,
+   null
+  ],
+  "order": [
+   "np1",
+   "np3",
+   "np2"
+  ],
+  "first": "Subscription cancel terms are unclear"
+ },
+ {
+  "id": "demo-kestrel",
+  "name": "Kestrel & Vane Architects",
+  "industry": "Architecture practice",
+  "auto": 55,
+  "guided": 78,
+  "cats": [
+   70,
+   55,
+   85,
+   76,
+   null,
+   92
+  ],
+  "order": [
+   "kv1",
+   "kv2",
+   "kv5",
+   "kv4",
+   "kv3",
+   "kv6"
+  ],
+  "first": "No enquiry route from project pages"
+ }
+]

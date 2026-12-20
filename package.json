@@ -1,0 +1,17 @@
+{
+  "name": "auditloop",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AuditLoop v3: website audits from real PageSpeed Insights measurements plus assessed checks. Static, zero dependencies.",
+  "scripts": {
+    "serve": "node tests/serve.mjs",
+    "test:unit": "node --test tests/unit.test.mjs tests/v3.unit.test.mjs",
+    "test:e2e": "node tests/e2e.mjs",
+    "test": "node --test tests/unit.test.mjs && node tests/e2e.mjs && node tests/v21.mjs && node tests/clicktest.mjs",
+    "test:v21": "node tests/v21.mjs",
+    "test:v3": "node tests/v3.mjs",
+    "test:smoke": "node tests/smoke-psi.mjs",
+    "test:click": "node tests/clicktest.mjs"
+  }
+}
