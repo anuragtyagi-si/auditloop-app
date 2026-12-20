@@ -221,8 +221,13 @@ for (const width of WIDTHS) {
   await shot('stale-tab', false);
   await page.click('[data-action="reload-tab"]'); await page.sleep(200); await page.waitFor('window.__auditloopReady === true');
   check('07 stale tab: Reload shows the other tab’s saved version, editable again', /Alphaworks \(other tab\)/.test(await txt('#app')) && !(await ev("!!document.querySelector('[data-lock]')")));
+  await ev(`localStorage.setItem('auditloop_journal', ${JSON.stringify(JSON.stringify({ reportId: 'c-alpha', wv: -1, findings: [F('a1', 'Older recovered title', 1)] }))})`);
+  await reload('#/audit/c-alpha/findings');
+  check('07 outdated recovery: can review an older journal but cannot overwrite a newer save', await ev("!!document.querySelector('[data-lock=journal] summary') && !document.querySelector('[data-action=journal-restore]')") &&
+    (await order()) === '["a2","a1","a3","a4","a5"]');
+  await page.click('[data-action="journal-discard"]');
   // journal recovery
-  await ev(`localStorage.setItem('auditloop_journal', ${JSON.stringify(JSON.stringify({ reportId: 'c-alpha', wv: 0, updatedAt: 5, findings: [F('a1', 'ALPHA recovered title', 1)] }))})`);
+  await ev(`localStorage.setItem('auditloop_journal', JSON.stringify({ ...${JSON.stringify({ reportId: 'c-alpha', updatedAt: 5, findings: [F('a1', 'ALPHA recovered title', 1)] })}, wv: JSON.parse(localStorage.getItem('auditloop_meta')).wv }))`);
   await reload('#/audit/c-alpha/findings');
   check('07 journal: an interrupted edit is offered for recovery; the saved report is unchanged until chosen', await ev("!!document.querySelector('[data-lock=\"journal\"] [data-action=\"journal-restore\"]') && !!document.querySelector('[data-action=\"journal-discard\"]')") && !/recovered title/.test(await ev("localStorage.getItem('auditloop_audits')")));
   await page.click('[data-action="journal-restore"]'); await page.sleep(100);

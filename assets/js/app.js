@@ -55,17 +55,22 @@ const S = {
 W.savedAudits = structuredClone(S.audits);
 // Every change bumps the report's in-memory edit revision and cancels outputs that were in flight.
 function touch(id) { if (id) W.edit[id] = (W.edit[id] || 0) + 1; cancelOutputs(); }
-const persist = () => {
+const sameJournal = (j) => j && JSON.stringify(j) === JSON.stringify(store22.journal.read());
+const persist = ({ journal, recovered } = {}) => {
   const cur = currentAudit();
   touch(cur && cur.id);
   if (locked()) { syncLock(); return false; }
-  const res = store22.guardedWrite(W.wv, () => store.saveAudits(C.persistable(S.audits)));
+  const pending = journal ? { ...journal, wv: W.wv } : recovered;
+  const res = store22.guardedWrite(W.wv, () => {
+    if (journal) store22.journal.write(pending);
+    return store.saveAudits(C.persistable(S.audits));
+  });
   if (res.stale) { LOCK.stale = true; syncLock(); return false; }
   if (!res.ok) { LOCK.failed = true; toast('Could not save. Browser storage is full or blocked.'); syncLock(); return false; }
   W.wv = res.wv;
   W.savedAudits = structuredClone(S.audits);
   LOCK.failed = false;
-  store22.journal.clear();
+  if (sameJournal(pending)) store22.journal.clear();
   syncLock();
   return true;
 };
@@ -1903,8 +1908,7 @@ function fctx() {
     save: () => {
       a.updatedAt = Date.now(); a.edited = true;
       // Journal first: if the tab dies between here and the save, the edit can be recovered.
-      if (!a.demo && !locked()) store22.journal.write({ reportId: a.id, wv: W.wv, findings: a.findings, updatedAt: a.updatedAt });
-      persist();
+      persist({ journal: a.demo ? null : { reportId: a.id, findings: a.findings, updatedAt: a.updatedAt } });
     },
     audit: a,
   };
@@ -2035,7 +2039,13 @@ function lockHTML() {
     <details><summary class="btn btn--ghost">Review my changes</summary>${staleChangesHTML()}</details>
     <div class="btnrow"><button type="button" class="btn btn--ink" data-action="reload-tab">Reload and review</button></div></div>`);
   if (LOCK.failed && !locked()) out.push('<div class="notice notice--error" role="alert" data-lock="failed"><h2>Not saved</h2><p>The last change did not reach browser storage (it may be full or blocked). Your changes are still on this page. Keep the tab open and retry, or export the report.</p><div class="btnrow"><button type="button" class="btn btn--ink" data-action="save-retry">Retry save</button></div></div>');
-  if (LOCK.journal) out.push(`<div class="notice notice--truth" role="alert" data-lock="journal"><h2>An unsaved edit was recovered</h2><p>The last session ended before an edit to “${esc((find(LOCK.journal.reportId) || { name: 'a report' }).name)}” was saved. The saved report has not been changed.</p><div class="btnrow"><button type="button" class="btn btn--ink" data-action="journal-restore">Restore the edit</button><button type="button" class="btn btn--ghost" data-action="journal-discard">Discard it</button></div></div>`);
+  if (LOCK.journal) {
+    const j = LOCK.journal;
+    const stale = j.wv !== W.wv || LOCK.stale;
+    out.push(`<div class="notice notice--truth" role="alert" data-lock="journal"><h2>An unsaved edit was recovered</h2><p>The last session ended before an edit to “${esc((find(j.reportId) || { name: 'a report' }).name)}” was saved. The saved report has not been changed.</p>
+      ${stale ? `<p>A newer save exists. This edit can be reviewed but cannot overwrite the saved report.</p><details><summary class="btn btn--ghost">Review recovered findings</summary><pre class="rcpt__raw">${esc(JSON.stringify(j.findings, null, 2))}</pre></details>` : ''}
+      <div class="btnrow">${stale ? '' : '<button type="button" class="btn btn--ink" data-action="journal-restore">Restore the edit</button>'}<button type="button" class="btn btn--ghost" data-action="journal-discard">Discard it</button></div></div>`);
+  }
   return out.join('');
 }
 function staleChangesHTML() {
@@ -2066,14 +2076,15 @@ const saveText = () => (LOCK.unknown ? 'Read-only: unknown data version.' : LOCK
 function lockedNotice() { const m = LOCK.unknown ? 'Read-only: this data is from a newer AuditLoop. Nothing was changed.' : 'Read-only: this report changed in another tab. Reload to review. Nothing was saved.'; toast(m); announce(m); }
 function journalRestore() {
   const j = LOCK.journal;
+  if (!j || j.wv !== W.wv || j.wv !== store22.meta().wv || !sameJournal(j)) { LOCK.stale = true; syncLock(); return; }
   const a = j && find(j.reportId);
   if (!a) return;
   hist(a.id).record({ findings: a.findings });
   a.findings = j.findings.map(C.sanitizeFinding);
   a.updatedAt = Date.now();
-  LOCK.journal = null;
   touch(a.id);
-  persist();
+  if (!persist({ recovered: j })) return;
+  LOCK.journal = null;
   render();
   toast('Recovered edit restored');
 }
@@ -2430,7 +2441,7 @@ document.addEventListener('click', (e) => {
     case 'save-retry': if (persist()) toast('Saved. Your changes are stored in this browser.'); break;
     case 'reload-tab': location.reload(); break;
     case 'journal-restore': journalRestore(); break;
-    case 'journal-discard': store22.journal.clear(); LOCK.journal = null; syncLock(); toast('Recovered edit discarded'); break;
+    case 'journal-discard': if (sameJournal(LOCK.journal)) store22.journal.clear(); LOCK.journal = null; syncLock(); toast('Recovered edit discarded'); break;
     case 'edit-details': e.preventDefault(); if (a) startEdit(a); break;
     case 'delete-audit':
       if (a) confirmDialog({ title: `Delete “${a.name}”?`, body: 'This removes the audit from this browser. This cannot be undone.', ok: 'Delete audit' }).then((yes) => {
