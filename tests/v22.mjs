@@ -229,6 +229,28 @@ for (const width of WIDTHS) {
   check('07 journal: Restore applies the edit, and Undo brings the saved version back', /recovered title/.test(await ev("localStorage.getItem('auditloop_audits')")) && !(await ev("!!document.querySelector('[data-lock=\"journal\"]')")));
   await page.click('[data-action="undo"]'); await page.sleep(100);
   check('07 journal: undo after restore returns all five findings', (await order()) === '["a2","a1","a3","a4","a5"]', await order());
+  await open('#/audit/c-alpha/checks');
+  const answer = '#ckform input[value="fail"]';
+  await page.click(answer);
+  const answeredOrder = await order();
+  await page.click('[data-action="undo"]');
+  check('07 guided Undo restores the answer and removes its generated finding', await ev(`!document.querySelector('${answer}').checked`) &&
+    (await order()) === '["a2","a1","a3","a4","a5"]');
+  await page.click('[data-action="redo"]');
+  check('07 guided Redo restores the generated finding with the same ID', await ev(`document.querySelector('${answer}').checked`) &&
+    (await order()) === answeredOrder);
+  await open('#/audit/c-alpha');
+  await page.click('button[data-action="edit-details"]');
+  await page.waitFor('!!document.querySelector("[data-draft=name]")');
+  await ev("(() => { const input = document.querySelector('[data-draft=name]'); input.value = 'Alphaworks renamed'; input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+  await page.click('[data-action="wiz-goto"][data-step="4"]'); await page.click('#wiz-next');
+  await page.waitFor("location.hash === '#/audit/c-alpha' && !!document.querySelector('[data-action=undo]')");
+  const storedName = () => ev("JSON.parse(localStorage.getItem('auditloop_audits')).find((a) => a.id === 'c-alpha').name");
+  await page.click('[data-action="undo"]');
+  check('07 audit details Undo restores the former client name without removing the guided finding', (await storedName()) === 'Alphaworks (other tab)' &&
+    (await order()) === answeredOrder);
+  await page.click('[data-action="redo"]');
+  check('07 audit details Redo saves the edited name again', (await storedName()) === 'Alphaworks renamed');
   // unknown data
   await ev("(() => { localStorage.setItem('auditloop_version', '99'); window.__raw = localStorage.getItem('auditloop_audits'); })()");
   await reload('#/audit/c-alpha/findings');

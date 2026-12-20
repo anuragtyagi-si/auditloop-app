@@ -192,14 +192,14 @@ export function createStore22(storage) {
   };
 }
 
-// Undo / redo over a report's findings list (order, add, delete, edits). In memory only.
-export function createHistory(limit = 20) {
+// Undo / redo in memory only.
+export function createHistory(limit = 20, capture = (current) => current) {
   let past = [];
   let future = [];
   return {
     record(before) { past.push(clone(before)); if (past.length > limit) past.shift(); future = []; },
-    undo(current) { if (!past.length) return null; future.push(clone(current)); return past.pop(); },
-    redo(current) { if (!future.length) return null; past.push(clone(current)); return future.pop(); },
+    undo(current) { if (!past.length) return null; const last = past.pop(); future.push(clone(capture(current, last))); return last; },
+    redo(current) { if (!future.length) return null; const last = future.pop(); past.push(clone(capture(current, last))); return last; },
     canUndo: () => past.length > 0,
     canRedo: () => future.length > 0,
     clear() { past = []; future = []; },

@@ -673,7 +673,10 @@ function wizCreate() {
   }
   const existing = d.editingId ? find(d.editingId) : null;
   const audit = C.draftToAudit(d, existing);
-  if (existing) S.audits = S.audits.map((a) => (a.id === existing.id ? audit : a));
+  if (existing) {
+    histChanges(existing, audit);
+    S.audits = S.audits.map((a) => (a.id === existing.id ? audit : a));
+  }
   else S.audits.push(audit);
   persist();
   S.draft = null;
@@ -804,6 +807,7 @@ function viewOverview(a) {
     <div class="sec">
       ${verdictFirst(a)}
       ${actionBar(a, { extra: copySummaryBtn })}
+      ${hist(a.id).canUndo() || hist(a.id).canRedo() ? `<div id="histbar">${histBar(a, false)}</div>` : ''}
       <p class="small ctahint" id="act-status" role="status">Get these fixed opens an email to ${C.CTA_EMAIL} with this verdict filled in. Nothing is sent until you press send.</p>
     </div>
     <section class="sec" aria-labelledby="h-scores">
@@ -1457,6 +1461,7 @@ function viewChecks(a) {
       <div class="sec__head"><h2 id="h-checks">Guided checks</h2><p class="eyebrow">Your judgement · labelled Assessed</p></div>
       <p class="sec__sub">Look at the site yourself and answer each of the ${C.CHECKS.length} checks: Pass, Partly, Fail or Not applicable. The score is the points earned out of the points available for the checks you scored. It feeds the Guided track only. Each Fail or Partly adds an editable finding. Nothing here is measured by a tool.</p>
       <div class="livebar on-dark" id="ckbar" role="status">${checksBar(a)}</div>
+      <div id="histbar">${histBar(a, false)}</div>
       <form id="ckform" class="checks" novalidate>
         ${groups.map((g) => `<div class="checks__group"><h3>${esc(g)}</h3>${C.CHECKS.filter((k) => k.group === g).map((k) => `<fieldset class="check" data-check="${k.id}"><legend>${esc(k.q)}</legend><div class="check__opts">${Object.entries(C.CHECK_ANSWERS).map(([id, an]) => `<label><input type="radio" name="ck-${k.id}" value="${id}"${a.checks[k.id] === id ? ' checked' : ''}><span>${an.label}</span></label>`).join('')}</div><div class="field check__note"><label for="ckn-${k.id}">Note <span class="opt">(optional, shown on the receipt)</span></label><input type="text" id="ckn-${k.id}" data-cknote="${k.id}" maxlength="300" autocomplete="off" value="${esc((a.checkNotes || {})[k.id] || '')}"></div></fieldset>`).join('')}</div>`).join('')}
       </form>
@@ -1467,16 +1472,21 @@ function onCheck(t) {
   const a = currentAudit();
   if (!a) return;
   const next = C.setCheck(a, t.name.slice(3), t.value);
+  histChanges(a, next);
+  HK = null;
   next.edited = true;
   S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
   persist();
   const bar = $('#ckbar');
   if (bar) bar.innerHTML = checksBar(next);
+  refreshHist(next);
   $$('[data-cta]').forEach((el) => { el.href = C.mailtoFor(next); });
 }
 function clearChecks(a) {
   let next = a;
   for (const k of C.CHECKS) next = C.setCheck(next, k.id, null);
+  histChanges(a, next);
+  HK = null;
   next.edited = true;
   S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
   persist();
@@ -1930,7 +1940,7 @@ function findingAction(action, btn) {
   const ctx = fctx();
   if (!ctx) return;
   const list = ctx.get();
-  if (ctx.audit) { hist(ctx.audit.id).record(list); HK = null; if ((action === 'f-up' || action === 'f-down') && !ctx.audit.order0) ctx.audit.order0 = list.map((f) => f.id); }
+  if (ctx.audit) { hist(ctx.audit.id).record({ findings: list }); HK = null; if ((action === 'f-up' || action === 'f-down') && !ctx.audit.order0) ctx.audit.order0 = list.map((f) => f.id); }
   if (action === 'f-add') {
     const f = C.sanitizeFinding({});
     ctx.set([...list, f]);
@@ -2058,7 +2068,7 @@ function journalRestore() {
   const j = LOCK.journal;
   const a = j && find(j.reportId);
   if (!a) return;
-  hist(a.id).record(a.findings);
+  hist(a.id).record({ findings: a.findings });
   a.findings = j.findings.map(C.sanitizeFinding);
   a.updatedAt = Date.now();
   LOCK.journal = null;
@@ -2074,36 +2084,42 @@ window.addEventListener('storage', (e) => {
 
 const HIST = {};
 let HK = null;
-const hist = (id) => (HIST[id] || (HIST[id] = V.createHistory()));
-function histBar(a) {
+const pickFields = (a, keys) => Object.fromEntries(keys.map((k) => [k, a[k]]));
+const hist = (id) => (HIST[id] || (HIST[id] = V.createHistory(20, (a, entry) => pickFields(a, Object.keys(entry)))));
+function histChanges(before, after) {
+  const fields = Object.keys(after).filter((k) => !['updatedAt', 'edited'].includes(k) && JSON.stringify(before[k]) !== JSON.stringify(after[k]));
+  if (fields.length) hist(before.id).record(pickFields(before, fields));
+}
+function histBar(a, findings = true) {
   const h = hist(a.id);
   const moved = Boolean(a.order0) && !V.sameOrder(a.findings, a.order0);
   return `<div class="histbar no-print" role="group" aria-label="Edit history">
     <button type="button" class="btn btn--ghost" data-action="undo"${h.canUndo() ? '' : ' disabled'}>Undo</button>
     <button type="button" class="btn btn--ghost" data-action="redo"${h.canRedo() ? '' : ' disabled'}>Redo</button>
-    <button type="button" class="btn btn--ghost" data-action="order-reset"${moved ? '' : ' disabled'}>Restore original order</button>
+    ${findings ? `<button type="button" class="btn btn--ghost" data-action="order-reset"${moved ? '' : ' disabled'}>Restore original order</button>` : ''}
     <span class="small" id="savestatus" role="status">${saveText()}</span>
   </div>`;
 }
-function refreshHist(a) { const el = $('#histbar'); if (el && a) el.innerHTML = histBar(a); }
+function refreshHist(a) { const el = $('#histbar'); if (el && a) el.innerHTML = histBar(a, route().tab === 'findings'); }
 function histFocus(pref) { const el = $(`[data-action="${pref}"]:not([disabled])`) || $('.histbar button:not([disabled])') || $('[data-action="f-add"]'); if (el) el.focus(); }
 function histStep(dir) {
   const ctx = fctx();
   if (!ctx || !ctx.audit) return;
   const h = hist(ctx.audit.id);
-  const next = dir === 'undo' ? h.undo(ctx.get()) : h.redo(ctx.get());
+  const next = dir === 'undo' ? h.undo(ctx.audit) : h.redo(ctx.audit);
   if (!next) return;
   HK = null;
-  ctx.set(next.map(C.sanitizeFinding));
+  Object.assign(ctx.audit, next);
   ctx.save();
-  rerenderFed(ctx, null);
+  if (route().tab === 'findings') rerenderFed(ctx, null);
+  else render({ focus: false });
   histFocus(dir);
   announce(dir === 'undo' ? 'Last change undone.' : 'Change redone.');
 }
 function orderReset() {
   const ctx = fctx();
   if (!ctx || !ctx.audit || !ctx.audit.order0) return;
-  hist(ctx.audit.id).record(ctx.get());
+  hist(ctx.audit.id).record({ findings: ctx.get() });
   HK = null;
   ctx.set(V.restoreOrder(ctx.get(), ctx.audit.order0));
   ctx.save();
@@ -2489,6 +2505,7 @@ function onEdit(e) {
     const ctx = fctx();
     const f = ctx && ctx.get().find((x) => x.id === t.dataset.regStatus);
     if (!f) return;
+    if (ctx.audit && f.status !== t.value) { hist(ctx.audit.id).record({ findings: ctx.get() }); HK = null; refreshHist(ctx.audit); }
     f.status = t.value;
     ctx.save();
     const inEd = $(`#ff-${CSS.escape(f.id)}-status`);
@@ -2501,6 +2518,11 @@ function onEdit(e) {
     const a = currentAudit();
     if (!a || a.shared) return;
     const next = C.setCheckNote(a, t.dataset.cknote, t.value);
+    if (HK !== `check:${t.dataset.cknote}`) {
+      histChanges(a, next);
+      HK = `check:${t.dataset.cknote}`;
+      refreshHist(a);
+    }
     next.edited = true;
     S.audits = S.audits.map((x) => (x.id === a.id ? next : x));
     persist();
@@ -2520,7 +2542,7 @@ function onEdit(e) {
     const f = ctx.get().find((x) => x.id === li.dataset.fid);
     if (!f) return;
     const k = t.dataset.ff;
-    if (ctx.audit && HK !== `${f.id}:${k}`) { hist(ctx.audit.id).record(ctx.get()); HK = `${f.id}:${k}`; refreshHist(ctx.audit); }
+    if (ctx.audit && HK !== `${f.id}:${k}`) { hist(ctx.audit.id).record({ findings: ctx.get() }); HK = `${f.id}:${k}`; refreshHist(ctx.audit); }
     f[k] = k === 'impact' || k === 'effort' ? Number(t.value) : t.value;
     ctx.save();
     clearFieldError(t, `finding:${f.id}:${k}`);
@@ -2557,7 +2579,7 @@ document.addEventListener('submit', (e) => {
   if (e.target.id === 'mform' || e.target.id === 'ckform') { e.preventDefault(); if (e.target.id === 'mform') { const r = $('input[name="m-strategy"]:checked'); if (r) M.strategy = r.value; measure(); } }
 });
 document.addEventListener('keydown', (e) => {
-  // Ctrl/Cmd+Z undoes the last finding change (Shift redoes). Inside a text control the browser's own undo wins.
+  // Inside a text control the browser's own undo wins.
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'z' && !e.target.closest('input, textarea, select, [contenteditable]') && $('#histbar') && !document.querySelector('dialog[open]')) {
     e.preventDefault();
     if (locked()) lockedNotice(); else histStep(e.shiftKey ? 'redo' : 'undo');
