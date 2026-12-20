@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#F7F6F2">
+<meta name="description" content="AuditLoop: a guided website-audit tool that turns your findings into a client-ready report. Every figure is entered by you and stored only in your browser.">
+<title>AuditLoop: client-ready website audits</title>
+<link rel="icon" href="assets/img/mark.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/app.css">
+<link rel="stylesheet" href="assets/css/print.css" media="print">
+</head>
+<body>
+<a class="skip" href="#/" data-action="skip">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top__in">
+    <a class="brand" href="#/" aria-label="AuditLoop home">
+      <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path class="brand__ring" d="M16 4.2A11.8 11.8 0 1 0 27.8 16"/>
+        <path class="brand__tick" d="M10.6 16.4l4.2 4.2L27.4 6.6"/>
+      </svg>
+      <span class="brand__name">Audit<i>Loop</i></span>
+      <span class="brand__v" aria-hidden="true">v2.1</span>
+    </a>
+    <nav class="top__nav" aria-label="Primary">
+      <button type="button" class="kbtn" data-action="palette" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K">
+        <span class="kbtn__label">Commands</span><kbd>⌘K</kbd>
+      </button>
+      <a class="btn btn--ink" href="#/new">New audit</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div id="app" aria-busy="true">
+    <div class="wrap boot" data-boot>
+      <p class="sr-only">Loading AuditLoop…</p>
+      <div class="sk sk--title"></div>
+      <div class="sk sk--line"></div>
+      <div class="sk sk--line sk--short"></div>
+      <div class="sk-grid"><div class="sk sk--card"></div><div class="sk sk--card"></div><div class="sk sk--card"></div></div>
+    </div>
+    <noscript>
+      <div class="wrap"><div class="notice notice--error"><h1>AuditLoop needs JavaScript</h1><p>This tool runs entirely in your browser. Enable JavaScript to use it, or email <a href="mailto:work@anuragtyagi.tech">work@anuragtyagi.tech</a> to have an audit done for you.</p></div></div>
+    </noscript>
+  </div>
+</main>
+
+<footer class="foot on-dark">
+  <div class="wrap foot__in">
+    <div class="foot__cta">
+      <p class="eyebrow">Rather hand it over?</p>
+      <p class="foot__big">Get the audit, and the fixes, done for you.</p>
+      <a class="btn btn--accent" data-cta href="mailto:work@anuragtyagi.tech?subject=Website%20audit%20enquiry">work@anuragtyagi.tech</a>
+    </div>
+    <div class="foot__meta">
+      <p>Every figure in AuditLoop is entered by the auditor. <b>Assessed</b> means professional judgement. <b>Measured</b> means a figure the auditor supplied from a named source.</p>
+      <p>No tracking and no third-party requests. Your audits are stored only in this browser.</p>
+      <button type="button" class="btn btn--ghost" data-action="clear-data">Clear saved data</button>
+    </div>
+  </div>
+</footer>
+
+<dialog id="palette" class="pal" aria-modal="true" aria-label="Command palette">
+  <div class="pal__box">
+    <div class="pal__head">
+      <label class="sr-only" for="pal-input">Search commands</label>
+      <input id="pal-input" type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Type a command or audit name">
+      <button type="button" class="pal__esc" data-action="palette-close" aria-label="Close command palette">Esc</button>
+    </div>
+    <ul id="pal-list" role="listbox" aria-label="Commands"></ul>
+    <p class="pal__foot" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> move <kbd>Enter</kbd> run <kbd>Esc</kbd> close</p>
+  </div>
+</dialog>
+
+<dialog id="confirm" class="dlg" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+  <form method="dialog" class="dlg__box">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-body"></p>
+    <div class="dlg__act">
+      <button type="submit" class="btn btn--ghost" value="cancel" id="confirm-cancel">Cancel</button>
+      <button type="submit" class="btn btn--danger" value="ok" id="confirm-ok">Confirm</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="drawer" class="drawer" aria-modal="true" aria-labelledby="drawer-title">
+  <div class="drawer__head">
+    <div><p class="eyebrow">Receipt</p><h2 id="drawer-title" tabindex="-1"></h2></div>
+    <button type="button" class="btn btn--ghost" data-action="drawer-close">Close</button>
+  </div>
+  <div class="drawer__body" id="drawer-body"></div>
+</dialog>
+
+<div class="mcta no-print" id="mcta">
+  <a class="btn btn--accent" data-cta href="mailto:work@anuragtyagi.tech?subject=Website%20audit%20enquiry">Email work@anuragtyagi.tech</a>
+</div>
+
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+<div id="live" class="sr-only" role="status" aria-live="polite"></div>
+
+<script src="assets/js/boot.js" defer></script>
+<script type="module" src="assets/js/app.js"></script>
+</body>
+</html>

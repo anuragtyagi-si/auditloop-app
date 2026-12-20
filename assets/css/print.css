@@ -1,0 +1,45 @@
+/* AuditLoop v2 — A4 print / PDF. Only the report sheet (or verdict card) is printed. */
+@page {
+  size: A4;
+  margin: 16mm 15mm 20mm;
+  @bottom-left { content: "AuditLoop · work@anuragtyagi.tech"; font: 8pt "IBM Plex Mono", ui-monospace, monospace; color: #333; }
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt "IBM Plex Mono", ui-monospace, monospace; color: #333; }
+}
+html, body { background: #fff !important; background-image: none !important; color: #000; display: block; min-height: 0; }
+body { font-size: 10.5pt; line-height: 1.45; }
+.top, .foot, .skip, .mcta, .rbtn, .toasts, .tabs, .crumb, .ahead, .toolbar, .livebar, dialog, #live, .no-print { display: none !important; }
+main { padding: 0 !important; }
+.wrap { max-width: none; padding: 0; }
+.reveal { opacity: 1 !important; transform: none !important; }
+.dial__lit line { opacity: 1 !important; }
+* { animation: none !important; transition: none !important; box-shadow: none !important; }
+.sheet { border: 0; border-radius: 0; padding: 0; max-width: none; margin: 0; gap: 7mm; }
+.sheet h1 { font-size: 24pt; }
+.sheet h2 { font-size: 14pt; break-after: avoid; }
+.sheet__head, .sheet__overall, .rfix, .sheet__cta, .rtable tr, .notice { break-inside: avoid; }
+.dial--lg { width: 46mm; }
+.dial--lg .dial__num { font-size: 30pt; }
+.rtable { font-size: 9.5pt; }
+a { color: #000; text-decoration: underline; }
+.stamp { background: none; }
+.tag, .stamp, .tag--measured, .sev--critical, .prov-measured, .prov-assessed, .rcpt { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.vwrap { display: block; padding: 0; }
+.vside { display: none !important; }
+.vcard { -webkit-print-color-adjust: exact; print-color-adjust: exact; max-width: 150mm; }
+body { padding-bottom: 0 !important; }
+.appendix { break-before: page; }
+.rcpt-list .rcpt { break-inside: avoid; }
+.tier { break-inside: auto; }
+.tier__head { break-after: avoid; }
+.fix, .score { break-inside: avoid; }
+.next { border: 1.5pt solid #000; padding: 5mm; grid-template-columns: 1fr 1.2fr; gap: 6mm; }
+.next__btn { border: 0 !important; background: none !important; color: #000 !important; padding: 0 !important; min-height: 0 !important; font-size: 13pt; text-decoration: underline; }
+.next__steps li::before { color: #000; }
+/* pagination: no orphaned headings, no split cards */
+p, li, dd { orphans: 3; widows: 3; }
+h1, h2, h3, h4, .eyebrow, .tier__head, .sec__head, .rcpt__title { break-after: avoid; break-inside: avoid; }
+.fix, .score, .rcpt, .next, .colophon, .sheet__head, .notice, .vfirst { break-inside: avoid; }
+.sheet > section > h2 + * { break-before: avoid; }
+.tier__cta, .actions { display: none !important; }
+.colophon { border: 1pt solid #000; }
+.fix.is-hit { outline: none; }
