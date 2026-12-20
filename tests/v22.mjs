@@ -98,7 +98,7 @@ for (const width of WIDTHS) {
     await page.click('[data-action="copy-email"]'); await page.waitFor("document.querySelector('#aud-status').textContent.length > 0");
     check(`04 /${id}: Copy email address works and announces`, (await clip()) === 'work@anuragtyagi.tech' && /Copied/.test(await txt('#aud-status')));
     const sectorY = await ev('scrollY');
-    await page.click('.aud__cta [data-aud-sample]'); await page.waitFor(`location.hash === '#/audit/${demo}'`); await page.idle().catch(() => {});
+    await ev("document.querySelector('.aud__cta [data-aud-sample]').click()"); await page.waitFor(`location.hash === '#/audit/${demo}'`); await page.idle().catch(() => {});
     check(`03 /${id}: sample opens the labelled demo`, /Fictional demo/i.test(await txt('#app')));
     await ev('history.back()'); await page.waitFor(`document.querySelector('[data-audience="${id}"]')`);
     check(`03 /${id}: Back from the sample returns to the audience page`, (await txt('h1')) === h1);
@@ -213,6 +213,9 @@ for (const width of WIDTHS) {
   await ev("(() => { const m = JSON.parse(localStorage.getItem('auditloop_meta') || '{}'); m.wv = (m.wv || 0) + 1; localStorage.setItem('auditloop_meta', JSON.stringify(m)); const l = JSON.parse(localStorage.getItem('auditloop_audits')); l.find((a) => a.id === 'c-alpha').name = 'Alphaworks (other tab)'; localStorage.setItem('auditloop_audits', JSON.stringify(l)); })()");
   await ev("document.querySelector('[data-fid=\"a1\"] [data-action=\"f-down\"]').click()"); await page.sleep(80);
   check('07 stale tab: a write after another tab saved is refused, tab goes read-only with Reload', await ev("!!document.querySelector('[data-lock=\"stale\"] [data-action=\"reload-tab\"]') && document.documentElement.classList.contains('is-readonly')") && /other tab/.test(await ev("localStorage.getItem('auditloop_audits')")) && (await order()) === '["a2","a1","a3","a4","a5"]', await txt('#lockbar'));
+  await page.click('[data-lock="stale"] summary');
+  check('07 stale tab: Review my changes shows the local changes without saving', await ev("document.querySelector('[data-lock=stale] details').open") &&
+    /ALPHA booking button hidden/.test(await txt('[aria-label="Read-only local changes"]')) && (await order()) === '["a2","a1","a3","a4","a5"]');
   await ev("document.querySelector('[data-fid=\"a1\"] [data-action=\"f-del\"]').click()"); await page.sleep(60);
   check('07 stale tab: further edits are blocked and nothing is saved', (await order()) === '["a2","a1","a3","a4","a5"]');
   await shot('stale-tab', false);

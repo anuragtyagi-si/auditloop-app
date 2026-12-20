@@ -52,6 +52,7 @@ const S = {
   first: true,
   printAfter: false,
 };
+W.savedAudits = structuredClone(S.audits);
 // Every change bumps the report's in-memory edit revision and cancels outputs that were in flight.
 function touch(id) { if (id) W.edit[id] = (W.edit[id] || 0) + 1; cancelOutputs(); }
 const persist = () => {
@@ -59,9 +60,10 @@ const persist = () => {
   touch(cur && cur.id);
   if (locked()) { syncLock(); return false; }
   const res = store22.guardedWrite(W.wv, () => store.saveAudits(C.persistable(S.audits)));
-  if (res.stale) { const j = store22.journal.read(); if (j && j.wv === W.wv) store22.journal.clear(); LOCK.stale = true; syncLock(); return false; }
+  if (res.stale) { LOCK.stale = true; syncLock(); return false; }
   if (!res.ok) { LOCK.failed = true; toast('Could not save. Browser storage is full or blocked.'); syncLock(); return false; }
   W.wv = res.wv;
+  W.savedAudits = structuredClone(S.audits);
   LOCK.failed = false;
   store22.journal.clear();
   syncLock();
@@ -1856,6 +1858,7 @@ async function clearData() {
   LOCK.failed = false; LOCK.journal = null;
   Object.keys(HIST).forEach((k) => delete HIST[k]);
   S.audits = C.mergeDemos([], DEMOS);
+  W.savedAudits = structuredClone(S.audits);
   S.draft = null;
   S.errors = {};
   S.corrupt = false;
@@ -2018,10 +2021,28 @@ app.before(lockbar);
 function lockHTML() {
   const out = [];
   if (LOCK.unknown) out.push(`<div class="notice notice--warn" role="alert" data-lock="unknown"><h2>Saved data from a newer AuditLoop: opened read-only</h2><p>The data in this browser was written by schema version ${esc(String(store22.schema()))}; this build understands version ${C.SCHEMA_VERSION}. It is shown as far as it can be read and nothing will be changed, moved or overwritten. Open it with the newer build to edit.</p></div>`);
-  if (LOCK.stale) out.push('<div class="notice notice--warn" role="alert" data-lock="stale"><h2>Changed in another tab: this tab is now read-only</h2><p>Another AuditLoop tab saved after this one loaded. To avoid overwriting that work, nothing more is saved from here. Reload to see the saved version.</p><div class="btnrow"><button type="button" class="btn btn--ink" data-action="reload-tab">Reload and review</button></div></div>');
+  if (LOCK.stale) out.push(`<div class="notice notice--warn" role="alert" data-lock="stale"><h2>Changed in another tab: this tab is now read-only</h2><p>Another AuditLoop tab saved after this one loaded. To avoid overwriting that work, nothing more is saved from here. Review before reloading: reloading discards any unsaved edits in this tab.</p>
+    <details><summary class="btn btn--ghost">Review my changes</summary>${staleChangesHTML()}</details>
+    <div class="btnrow"><button type="button" class="btn btn--ink" data-action="reload-tab">Reload and review</button></div></div>`);
   if (LOCK.failed && !locked()) out.push('<div class="notice notice--error" role="alert" data-lock="failed"><h2>Not saved</h2><p>The last change did not reach browser storage (it may be full or blocked). Your changes are still on this page. Keep the tab open and retry, or export the report.</p><div class="btnrow"><button type="button" class="btn btn--ink" data-action="save-retry">Retry save</button></div></div>');
   if (LOCK.journal) out.push(`<div class="notice notice--truth" role="alert" data-lock="journal"><h2>An unsaved edit was recovered</h2><p>The last session ended before an edit to “${esc((find(LOCK.journal.reportId) || { name: 'a report' }).name)}” was saved. The saved report has not been changed.</p><div class="btnrow"><button type="button" class="btn btn--ink" data-action="journal-restore">Restore the edit</button><button type="button" class="btn btn--ghost" data-action="journal-discard">Discard it</button></div></div>`);
   return out.join('');
+}
+function staleChangesHTML() {
+  const before = new Map(W.savedAudits.map((a) => [a.id, a]));
+  const after = new Map(S.audits.map((a) => [a.id, a]));
+  const items = [];
+  for (const id of new Set([...before.keys(), ...after.keys()])) {
+    const old = before.get(id);
+    const now = after.get(id);
+    if (JSON.stringify(old) === JSON.stringify(now)) continue;
+    const title = now?.name || old?.name || 'Untitled audit';
+    const changed = now && Object.fromEntries(Object.entries(now).filter(([k, v]) => !['updatedAt', 'edited'].includes(k) && JSON.stringify(old?.[k]) !== JSON.stringify(v)));
+    items.push(`<h3>${esc(title)}${(now || old).demo ? ' (fictional demo)' : ''}</h3>
+      ${changed ? `<pre class="rcpt__raw">${esc(JSON.stringify(changed, null, 2))}</pre>` : '<p>Removed in this tab but not saved.</p>'}`);
+  }
+  if (C.draftHasContent(S.draft)) items.push(`<h3>Unfinished draft in this tab</h3><pre class="rcpt__raw">${esc(JSON.stringify(S.draft, null, 2))}</pre>`);
+  return `<section aria-label="Read-only local changes">${items.join('') || '<p>There are no unsaved report changes in this tab.</p>'}</section>`;
 }
 let lockSig = '';
 function syncLock() {
